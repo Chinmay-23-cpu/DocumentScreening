@@ -1,0 +1,33 @@
+const paths:Record<string,string>={
+ cloudUp:"M7 18H6a4.5 4.5 0 0 1-.5-9 6.5 6.5 0 0 1 12.6-.6A4.8 4.8 0 0 1 18 18h-1 M12 19v-9 m-3 3 3-3 3 3",
+ history:"M3 4v5h5 M3.7 8a9 9 0 1 1 .7 9 M12 7v6l4 2",
+ flag:"M5 21V3 M5 4h12l-2 4 2 4H5",
+ inspect:"M3 4h18v15H7l-4 3z M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M10 12l-3 3",
+ menu:"M3 6h18 M3 12h18 M3 18h18",
+ scan:"M3 8V4h5 M16 4h5v4 M21 16v4h-5 M8 20H3v-4 M3 12h18",
+ scanDoc:"M2 8V3h5 M17 3h5v5 M22 16v5h-5 M7 21H2v-5 M8 7h6l3 3v7H8z M13 7v4h4 M10 14h4",
+ cube:"m12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10",
+ fileUp:"M14 2H5v20h14V7z M14 2v6h5 M12 18v-7 m-3 3 3-3 3 3",
+ globe:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M2 12h20 M12 2c-6 5-6 15 0 20 6-5 6-15 0-20",
+ chevronDown:"m5 9 7 7 7-7",
+ folder:"M3 7h7l2 2h9v11H3z M3 7V4h7l2 3h7",
+ grid:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+ doc:"M6 2h9l4 4v16H6z M14 2v5h5 M9 12h7 M9 16h7",
+ stack:"m12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5",
+ clock:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2",
+ add:"M12 5v14 M5 12h14",close:"m6 6 12 12 M18 6 6 18",
+ upload:"M12 16V3 m-5 5 5-5 5 5 M4 15v5h16v-5",
+ user:"M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21c0-8 16-8 16 0",
+ search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 m-2 5 6 6",
+ check:"m4 12 5 5L20 6",alert:"m12 3 9 17H3z M12 9v5 M12 16v1",
+ shield:"m12 2 8 3v7c0 5-5 8-8 10-3-2-8-5-8-10V5z m-4 10 3 3 5-6",
+ print:"M7 8V3h10v5 M7 18H3V9h18v9h-4 M7 14h10v7H7z",
+ layers:"m12 2 10 6-10 6L2 8z M2 13l10 6 10-6",minus:"M5 12h14",
+ exit:"M10 3H4v18h6 M9 12h11 m-5-5 5 5-5 5",
+ back:"m14 5-7 7 7 7",next:"m9 5 7 7-7 7",eye:"M2 12c5-9 15-9 20 0-5 9-15 9-20 0 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+ review:"M3 21l6-2 11-11-4-4L5 15z M14 6l4 4",
+ rotate:"M20 11a8 8 0 1 0-1 6 M20 3v8h-8",lock:"M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3",
+ activity:"M2 12h5l3-8 4 16 3-8h5", compare:"M4 4h6v16H4z M14 4h6v16h-6z"
+};
+export function Icon({n,size=18}:{n:string;size?:number}){return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[n]}/></svg>}
+export function Brand(){return <div className="brand"><span className="brand-mark"><i/><i/><i/></span>Folio</div>}

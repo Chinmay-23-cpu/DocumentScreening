@@ -1,0 +1,184 @@
+[
+  {
+    "id": "passport-clean",
+    "title": "Passport \u00b7 Clean",
+    "type": "Passport",
+    "file": "passport-clean.png",
+    "sha256": "37d4e21e2f5199f62018f47ed2aa407b55139a7821d3f92f730bcd11e8924d5b"
+  },
+  {
+    "id": "passport-discrepancy",
+    "title": "Passport \u00b7 Discrepancy",
+    "type": "Passport",
+    "file": "passport-discrepancy.png",
+    "sha256": "23273a9133331bd9225bffd63219537485a7110702ba5cc52cf7c42d2f505f9c"
+  },
+  {
+    "id": "passport-portrait",
+    "title": "Passport \u00b7 Portrait",
+    "type": "Passport",
+    "file": "passport-portrait.png",
+    "sha256": "eb9c5394c495dd21687802e20b2c9c5b0effd9ce7b781a4ae16fb055ef35a01d"
+  },
+  {
+    "id": "passport-text",
+    "title": "Passport \u00b7 Text",
+    "type": "Passport",
+    "file": "passport-text.png",
+    "sha256": "a99fc011929bd697ceca80a8e5adc0beed7742586a267871c508eace4f5f3b31"
+  },
+  {
+    "id": "passport-stamp",
+    "title": "Passport \u00b7 Stamp",
+    "type": "Passport",
+    "file": "passport-stamp.png",
+    "sha256": "421888c02399c8960b255ba54516bbac34f341fe6ca2548b2316e112004bcddd"
+  },
+  {
+    "id": "passport-checksum",
+    "title": "Passport \u00b7 Checksum",
+    "type": "Passport",
+    "file": "passport-checksum.png",
+    "sha256": "02998c05563c6bdeacec30911012818647c0c25a5b8974174afa369170f05048"
+  },
+  {
+    "id": "passport-unreadable",
+    "title": "Passport \u00b7 Unreadable",
+    "type": "Passport",
+    "file": "passport-unreadable.png",
+    "sha256": "d6f01fe2ad66ef7dea8e21ad689b3f63bc5af433e877715ebf1556f87f7e3ffd"
+  },
+  {
+    "id": "passport-blur",
+    "title": "Passport \u00b7 Blur",
+    "type": "Passport",
+    "file": "passport-blur.png",
+    "sha256": "3547b08e7ac69bdb9c77c7fe79d5a09f08ac841ce5e67cf36ae6206e581a6f61"
+  },
+  {
+    "id": "passport-glare",
+    "title": "Passport \u00b7 Glare",
+    "type": "Passport",
+    "file": "passport-glare.png",
+    "sha256": "04f511dbb10ab0d2786728f0b1c99cd16069f35fa83fa3162e0fc467e7e95088"
+  },
+  {
+    "id": "passport-pattern",
+    "title": "Passport \u00b7 Pattern",
+    "type": "Passport",
+    "file": "passport-pattern.png",
+    "sha256": "593053e51eeeeda0e52e0d1f359092a556cc9643ee84385417a1e3f99448c4a4"
+  },
+  {
+    "id": "passport-crop",
+    "title": "Passport \u00b7 Crop",
+    "type": "Passport",
+    "file": "passport-crop.png",
+    "sha256": "9b50c5077925543bfbcb811115a53470d357629b0d86225b16d3ae7133c7f8a8"
+  },
+  {
+    "id": "passport-jpeg",
+    "title": "Passport \u00b7 Jpeg",
+    "type": "Passport",
+    "file": "passport-jpeg.jpg",
+    "sha256": "31c2b82dd1e8a7d6eaaaed06ab4850e1300d86f3e1468bf6baa7d59d55673ebc"
+  },
+  {
+    "id": "passport-hit",
+    "title": "Passport \u00b7 Hit",
+    "type": "Passport",
+    "file": "passport-hit.png",
+    "sha256": "fda1eef1ad08108471e6a242b0059105efae72e0b0f4ffb210089930bc767807"
+  },
+  {
+    "id": "passport-possible",
+    "title": "Passport \u00b7 Possible",
+    "type": "Passport",
+    "file": "passport-possible.png",
+    "sha256": "ed3b262df9a289d1bb6bc6988210970e56e2e43462f5beed590de16ed4025a54"
+  },
+  {
+    "id": "passport-lost",
+    "title": "Passport \u00b7 Lost",
+    "type": "Passport",
+    "file": "passport-lost.png",
+    "sha256": "d5633d242b011561654d374b4b5ce5a826c56c0e3b800a0b9e4313bfff3ffefe"
+  },
+  {
+    "id": "visa-clean",
+    "title": "Visa \u00b7 Clean",
+    "type": "Visa",
+    "file": "visa-clean.png",
+    "sha256": "2624c33061063bee1ae634285c7c92773fbcc4943e8496ddec962e41759b3083"
+  },
+  {
+    "id": "visa-mrv-b",
+    "title": "Visa \u00b7 Mrv B",
+    "type": "Visa",
+    "file": "visa-mrv-b.png",
+    "sha256": "a6579324bc1ce76e8359176b2ce5c224fc3f4bb33397d48cd5600bbb575d4b7d"
+  },
+  {
+    "id": "visa-visual-only",
+    "title": "Visa \u00b7 Visual Only",
+    "type": "Visa",
+    "file": "visa-visual-only.png",
+    "sha256": "5d050434405fff8d367500e50b99b76c0f2c8dc8d9e39b979c1f6f1c6169ad2b"
+  },
+  {
+    "id": "visa-conflict",
+    "title": "Visa \u00b7 Conflict",
+    "type": "Visa",
+    "file": "visa-conflict.png",
+    "sha256": "77a383ce7dc923bad00956378a80114fc3944804d5b7efc0ff0d051837fcead2"
+  },
+  {
+    "id": "aadhaar-clean",
+    "title": "Aadhaar \u00b7 Clean",
+    "type": "Aadhaar",
+    "file": "aadhaar-clean.png",
+    "sha256": "a6598f3d0c0bd4c00345ec45f54626803401e40792622544d76d8a0b46f2fc3f"
+  },
+  {
+    "id": "aadhaar-year-only",
+    "title": "Aadhaar \u00b7 Year Only",
+    "type": "Aadhaar",
+    "file": "aadhaar-year-only.png",
+    "sha256": "866da771b008ddc9b27fc7ed3910fa0a9ee231e941ae66e98846e41cc569568b"
+  },
+  {
+    "id": "aadhaar-qr-absent",
+    "title": "Aadhaar \u00b7 Qr Absent",
+    "type": "Aadhaar",
+    "file": "aadhaar-qr-absent.png",
+    "sha256": "1a09d2cefa436d4d36d430a71e2234a2774cbe0b114cf5fd841c170feae98f8b"
+  },
+  {
+    "id": "aadhaar-qr-unreadable",
+    "title": "Aadhaar \u00b7 Qr Unreadable",
+    "type": "Aadhaar",
+    "file": "aadhaar-qr-unreadable.png",
+    "sha256": "4094cd7d67b2752b21c5f866b9ba9a4d1d9152bed6e054426fedf06f86712d96"
+  },
+  {
+    "id": "aadhaar-qr-invalid",
+    "title": "Aadhaar \u00b7 Qr Invalid",
+    "type": "Aadhaar",
+    "file": "aadhaar-qr-invalid.png",
+    "sha256": "d4700210646660d291f08d67b5be970078192b3f080d3d32698f04a19def758e"
+  },
+  {
+    "id": "aadhaar-qr-mismatch",
+    "title": "Aadhaar \u00b7 Qr Mismatch",
+    "type": "Aadhaar",
+    "file": "aadhaar-qr-mismatch.png",
+    "sha256": "387f6329743677262bd832be02a1b16748894c477b2bb7893568416e6222fd3b"
+  },
+  {
+    "id": "unknown-unsupported",
+    "title": "Unknown \u00b7 Unsupported",
+    "type": "Unknown",
+    "file": "unknown-unsupported.png",
+    "sha256": "b278bb3689687b4f58aed879485567f752ed276551c2ced400e030192ed7f1d4"
+  }
+]

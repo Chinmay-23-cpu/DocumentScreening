@@ -1,0 +1,218 @@
+{
+  "cpu": "13th Gen Intel(R) Core(TM) i5-13420H",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "python": "3.14.8",
+  "split": "Harbor demo library; Estuary held-out template variant and distinct NORI FERN identity. Derivatives grouped by identity/template.",
+  "method": "In-process multipart FastAPI TestClient with actual decoder, local OCR, rules, encrypted SQLite commit and JSON response. No network or browser transit. Cold startup includes Python app import, empty DB migration, login and first real OCR probe.",
+  "image_sizes": [
+    "1200x820",
+    "1200x615 cropped"
+  ],
+  "api": {
+    "cold_import_migration_login_ready_ms": 1887.5,
+    "warm_upload": {
+      "p50_ms": 476.5,
+      "p95_ms": 586.3
+    },
+    "observations_ms": [
+      626.8,
+      476.5,
+      563.4,
+      306.3,
+      451.7,
+      529.3,
+      511.6,
+      499.6,
+      329.0,
+      348.1,
+      480.3,
+      469.9,
+      568.9,
+      361.8,
+      417.6
+    ],
+    "meets_warm_p95_target": true
+  },
+  "evaluation": {
+    "fields": {
+      "Passport": {
+        "samples": 12,
+        "class_correct": 11,
+        "expected": 84,
+        "extracted": 77,
+        "adequate_confidence": 73,
+        "correct": 72,
+        "accuracy": 0.8571,
+        "coverage": 0.9167,
+        "adequate_coverage": 0.869
+      },
+      "Visa": {
+        "samples": 3,
+        "class_correct": 3,
+        "expected": 27,
+        "extracted": 27,
+        "adequate_confidence": 27,
+        "correct": 27,
+        "accuracy": 1.0,
+        "coverage": 1.0,
+        "adequate_coverage": 1.0
+      },
+      "Aadhaar": {
+        "samples": 6,
+        "class_correct": 6,
+        "expected": 36,
+        "extracted": 36,
+        "adequate_confidence": 36,
+        "correct": 36,
+        "accuracy": 1.0,
+        "coverage": 1.0,
+        "adequate_coverage": 1.0
+      },
+      "Unknown": {
+        "samples": 1,
+        "class_correct": 1,
+        "expected": 2,
+        "extracted": 2,
+        "adequate_confidence": 2,
+        "correct": 2,
+        "accuracy": 1.0,
+        "coverage": 1.0,
+        "adequate_coverage": 1.0
+      }
+    },
+    "visual": {
+      "portrait": {
+        "fp": 0,
+        "control": 8,
+        "control_fp": 0,
+        "assessed_control": 5,
+        "positive": 1,
+        "tp": 1,
+        "abstained": 3,
+        "precision": 1.0,
+        "recall": 1.0,
+        "control_fpr": 0.0,
+        "mean_box_iou": 0.7851
+      },
+      "text": {
+        "fp": 0,
+        "control": 8,
+        "control_fp": 0,
+        "assessed_control": 5,
+        "positive": 1,
+        "tp": 1,
+        "abstained": 3,
+        "precision": 1.0,
+        "recall": 1.0,
+        "control_fpr": 0.0,
+        "mean_box_iou": 0.9235
+      },
+      "stamp": {
+        "fp": 0,
+        "control": 8,
+        "control_fp": 0,
+        "assessed_control": 5,
+        "positive": 1,
+        "tp": 1,
+        "abstained": 3,
+        "precision": 1.0,
+        "recall": 1.0,
+        "control_fpr": 0.0,
+        "mean_box_iou": 1.0
+      }
+    },
+    "inconclusive": [
+      {
+        "image": "images/passport-discrepancy.png",
+        "reasons": [
+          "zone.name"
+        ]
+      },
+      {
+        "image": "images/passport-unreadable.png",
+        "reasons": [
+          "mrz.profile"
+        ]
+      },
+      {
+        "image": "images/passport-blur.png",
+        "reasons": [
+          "capture.quality",
+          "fields.coverage",
+          "mrz.profile",
+          "records.watchlist",
+          "records.lost_stolen"
+        ]
+      },
+      {
+        "image": "images/passport-glare.png",
+        "reasons": [
+          "capture.quality",
+          "fields.coverage",
+          "mrz.readability",
+          "records.watchlist",
+          "records.lost_stolen"
+        ]
+      },
+      {
+        "image": "images/passport-crop.png",
+        "reasons": [
+          "capture.quality",
+          "layout.unknown",
+          "profile.unknown"
+        ]
+      },
+      {
+        "image": "images/aadhaar-qr-unreadable.png",
+        "reasons": [
+          "qr.demo"
+        ]
+      },
+      {
+        "image": "images/aadhaar-qr-mismatch.png",
+        "reasons": [
+          "qr.demo"
+        ]
+      },
+      {
+        "image": "images/unknown-unsupported.png",
+        "reasons": [
+          "layout.unknown",
+          "profile.unknown"
+        ]
+      }
+    ],
+    "field_errors": [
+      "images/passport-blur.png \u2022 name",
+      "images/passport-blur.png \u2022 number",
+      "images/passport-blur.png \u2022 dob",
+      "images/passport-blur.png \u2022 expiry",
+      "images/passport-blur.png \u2022 nationality",
+      "images/passport-blur.png \u2022 sex",
+      "images/passport-blur.png \u2022 profile",
+      "images/passport-glare.png \u2022 name",
+      "images/passport-glare.png \u2022 number",
+      "images/passport-glare.png \u2022 dob",
+      "images/passport-glare.png \u2022 expiry",
+      "images/passport-glare.png \u2022 nationality"
+    ],
+    "stages": {
+      "preprocess_ms": {
+        "p50_ms": 43.2,
+        "p95_ms": 58.5
+      },
+      "ocr_ms": {
+        "p50_ms": 277.8,
+        "p95_ms": 383.2
+      },
+      "visual_qr_preview_ms": {
+        "p50_ms": 26.4,
+        "p95_ms": 35.2
+      },
+      "total_ms": {
+        "p50_ms": 342.9,
+        "p95_ms": 459.4
+      }
+    }
+  }
+}

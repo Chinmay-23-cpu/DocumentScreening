@@ -1,0 +1,13 @@
+*
+!package*.json
+!ui/
+!ui/**
+!index.html
+!tsconfig.json
+!vite.config.js
+!requirements.lock
+!screening/
+!screening/**
+!samples/
+!samples/**
+**/__pycache__/

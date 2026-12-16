@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 1060" width="1120" height="1060" role="img"><title>Screening methodology</title><desc>How the local workstation converts image evidence into an explainable triage assessment.</desc><rect width="100%" height="100%" fill="white"/>
+<text x="48" y="38" font-family="Arial,sans-serif" font-size="15" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#126754">FOLIO  /  SYNTHETIC DEMO</text>
+<text x="48" y="77" font-family="Arial,sans-serif" font-size="38" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#102F36">Screening methodology</text>
+<text x="49" y="117" font-family="Arial,sans-serif" font-size="20" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#466068">How the local workstation converts image evidence into an explainable triage assessment.</text>
+<polyline points="48,147 1072,147" fill="none" stroke="#CEDCD8" stroke-width="2"/>
+<rect x="48" y="174" width="477" height="101" rx="10" fill="#F2F7F5" stroke="#A9C3B8" stroke-width="1.5"/>
+<text x="66" y="199" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#103E36">Admit a synthetic image</text>
+<text x="66" y="228" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">Load a library sample or match uploaded pixels to a</text>
+<text x="66" y="253" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">registered image. Enforce format and size limits.</text>
+<polyline points="525,225 593,225" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="593.0,225.0 583.3,230.2 583.3,219.8" fill="#52776D"/>
+<rect x="594" y="174" width="478" height="101" rx="10" fill="#F2F7F5" stroke="#A9C3B8" stroke-width="1.5"/>
+<text x="612" y="199" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#103E36">Align and assess capture</text>
+<text x="612" y="228" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">Use layout marks to deskew. Check blur, glare,</text>
+<text x="612" y="253" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">cropping and resolution.</text>
+<polyline points="833,275 833,306 560,306 560,328" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="560.0,328.0 554.8,318.3 565.2,318.3" fill="#52776D"/>
+<rect x="300" y="329" width="520" height="105" rx="10" fill="#123A40" stroke="#123A40" stroke-width="1.5"/>
+<text x="318" y="354" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#FFFFFF">Classify and extract</text>
+<text x="318" y="383" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#E0F2ED">Read English labels with Tesseract. Retain field values,</text>
+<text x="318" y="408" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#E0F2ED">source regions and reading confidence.</text>
+<polyline points="560,434 560,468" fill="none" stroke="#52776D" stroke-width="2"/>
+<polyline points="210,468 910,468" fill="none" stroke="#52776D" stroke-width="2"/>
+<polyline points="210,468 210,498" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="210.0,498.0 204.8,488.3 215.2,488.3" fill="#52776D"/>
+<polyline points="560,468 560,498" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="560.0,498.0 554.8,488.3 565.2,488.3" fill="#52776D"/>
+<polyline points="910,468 910,498" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="910.0,498.0 904.8,488.3 915.2,488.3" fill="#52776D"/>
+<rect x="48" y="498" width="324" height="142" rx="10" fill="#F2F7F5" stroke="#A9C3B8" stroke-width="1.5"/>
+<text x="66" y="523" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#103E36">Document rules</text>
+<text x="66" y="552" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">Passport and visa MRZ checks</text>
+<text x="66" y="577" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">and printed-field comparisons.</text>
+<text x="66" y="602" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">Aadhaar checksum and signed</text>
+<text x="66" y="627" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">demo QR checks when available.</text>
+<rect x="398" y="498" width="324" height="142" rx="10" fill="#F2F7F5" stroke="#A9C3B8" stroke-width="1.5"/>
+<text x="416" y="523" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#103E36">Visual evidence</text>
+<text x="416" y="552" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">OpenCV checks portrait edges,</text>
+<text x="416" y="577" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">text-row appearance and stamp</text>
+<text x="416" y="602" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">similarity on supported layouts.</text>
+<text x="416" y="627" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">Map regions to the review image.</text>
+<rect x="748" y="498" width="324" height="142" rx="10" fill="#F2F7F5" stroke="#A9C3B8" stroke-width="1.5"/>
+<text x="766" y="523" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#103E36">Records and comparison</text>
+<text x="766" y="552" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">Query simulated watchlist and</text>
+<text x="766" y="577" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">lost/stolen records. Compare</text>
+<text x="766" y="602" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">compatible, legible fields across</text>
+<text x="766" y="627" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">documents in the same case.</text>
+<polyline points="210,640 210,680" fill="none" stroke="#52776D" stroke-width="2"/>
+<polyline points="560,640 560,680" fill="none" stroke="#52776D" stroke-width="2"/>
+<polyline points="910,640 910,680" fill="none" stroke="#52776D" stroke-width="2"/>
+<polyline points="210,680 910,680" fill="none" stroke="#52776D" stroke-width="2"/>
+<polyline points="560,680 560,714" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="560.0,714.0 554.8,704.3 565.2,704.3" fill="#52776D"/>
+<rect x="195" y="715" width="730" height="110" rx="10" fill="#123A40" stroke="#123A40" stroke-width="1.5"/>
+<text x="213" y="740" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#FFFFFF">Score findings and report coverage</text>
+<text x="213" y="769" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#E0F2ED">Cap rules at 40 points, visuals at 25, cross-document conflicts at 20 and records at 15.</text>
+<text x="213" y="794" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#E0F2ED">Confirmed invalid MRZ checksums or exact simulated hits raise the score to High.</text>
+<polyline points="560,825 560,854" fill="none" stroke="#52776D" stroke-width="2"/>
+<polyline points="287,854 833,854" fill="none" stroke="#52776D" stroke-width="2"/>
+<polyline points="287,854 287,880" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="287.0,880.0 281.8,870.3 292.2,870.3" fill="#52776D"/>
+<polyline points="833,854 833,880" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="833.0,880.0 827.8,870.3 838.2,870.3" fill="#52776D"/>
+<rect x="48" y="880" width="478" height="109" rx="10" fill="#FFF5E2" stroke="#DDBD7B" stroke-width="1.5"/>
+<text x="66" y="905" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#633F10">Surface uncertainty</text>
+<text x="66" y="934" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#644F30">Show Needs review for insufficient required evidence.</text>
+<text x="66" y="959" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#644F30">Withhold Low when required evidence is incomplete.</text>
+<rect x="594" y="880" width="478" height="109" rx="10" fill="#F2F7F5" stroke="#A9C3B8" stroke-width="1.5"/>
+<text x="612" y="905" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#103E36">Persist the review evidence</text>
+<text x="612" y="934" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">Encrypt evidence revisions in SQLite. Mask or suppress</text>
+<text x="612" y="959" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">previews and audit the human disposition and export.</text>
+<text x="48" y="1027" font-family="Arial,sans-serif" font-size="17" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#466068">MRZ = machine-readable zone. Aadhaar is optional supporting evidence.</text>
+</svg>

@@ -1,0 +1,414 @@
+[
+  {
+    "file": "images/passport-clean.png",
+    "type": "Passport",
+    "variant": "clean",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2034-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/passport-discrepancy.png",
+    "type": "Passport",
+    "variant": "discrepancy",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "MARA REED",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2031-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/passport-portrait.png",
+    "type": "Passport",
+    "variant": "portrait",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2034-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {
+      "portrait": [
+        68,
+        198,
+        207,
+        205
+      ]
+    },
+    "mask": "masks/passport-portrait.png"
+  },
+  {
+    "file": "images/passport-text.png",
+    "type": "Passport",
+    "variant": "text",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2034-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {
+      "text": [
+        330,
+        228,
+        670,
+        41
+      ]
+    },
+    "mask": "masks/passport-text.png"
+  },
+  {
+    "file": "images/passport-stamp.png",
+    "type": "Passport",
+    "variant": "stamp",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2034-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {
+      "stamp": [
+        177,
+        475,
+        80,
+        80
+      ]
+    },
+    "mask": "masks/passport-stamp.png"
+  },
+  {
+    "file": "images/passport-checksum.png",
+    "type": "Passport",
+    "variant": "checksum",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2034-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/passport-unreadable.png",
+    "type": "Passport",
+    "variant": "unreadable",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2034-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/passport-blur.png",
+    "type": "Passport",
+    "variant": "blur",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2034-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/passport-glare.png",
+    "type": "Passport",
+    "variant": "glare",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2034-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/passport-pattern.png",
+    "type": "Passport",
+    "variant": "pattern",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2034-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/passport-crop.png",
+    "type": "Passport",
+    "variant": "crop",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2034-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/passport-jpeg.jpg",
+    "type": "Passport",
+    "variant": "jpeg",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "B83547269",
+      "dob": "1992-04-18",
+      "expiry": "2034-06-30",
+      "nationality": "XZZ",
+      "sex": "F",
+      "profile": "TD3"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/visa-clean.png",
+    "type": "Visa",
+    "variant": "clean",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "S45327684",
+      "linked_passport": "B83547269",
+      "dob": "1992-04-18",
+      "valid_from": "2027-01-01",
+      "valid_until": "2034-06-30",
+      "stay_duration": "30 days",
+      "category": "VISIT",
+      "profile": "MRV-A"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/visa-mrv-b.png",
+    "type": "Visa",
+    "variant": "mrv-b",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "S45327684",
+      "linked_passport": "B83547269",
+      "dob": "1992-04-18",
+      "valid_from": "2027-01-01",
+      "valid_until": "2034-06-30",
+      "stay_duration": "30 days",
+      "category": "VISIT",
+      "profile": "MRV-B"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/visa-visual-only.png",
+    "type": "Visa",
+    "variant": "visual-only",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "number": "S45327684",
+      "linked_passport": "B83547269",
+      "dob": "1992-04-18",
+      "valid_from": "2027-01-01",
+      "valid_until": "2034-06-30",
+      "stay_duration": "30 days",
+      "category": "VISIT",
+      "profile": "Visual only"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/aadhaar-clean.png",
+    "type": "Aadhaar",
+    "variant": "clean",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "dob": "1992-04-18",
+      "address": "14 Fern Road",
+      "state": "North Sound",
+      "masked_id": "XXXX XXXX 3456",
+      "profile": "Supporting"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/aadhaar-year-only.png",
+    "type": "Aadhaar",
+    "variant": "year-only",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "yob": "1992",
+      "address": "14 Fern Road",
+      "state": "North Sound",
+      "masked_id": "XXXX XXXX 3456",
+      "profile": "Supporting"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/aadhaar-qr-absent.png",
+    "type": "Aadhaar",
+    "variant": "qr-absent",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "dob": "1992-04-18",
+      "address": "14 Fern Road",
+      "state": "North Sound",
+      "masked_id": "XXXX XXXX 3456",
+      "profile": "Supporting"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/aadhaar-qr-unreadable.png",
+    "type": "Aadhaar",
+    "variant": "qr-unreadable",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "dob": "1992-04-18",
+      "address": "14 Fern Road",
+      "state": "North Sound",
+      "masked_id": "XXXX XXXX 3456",
+      "profile": "Supporting"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/aadhaar-qr-invalid.png",
+    "type": "Aadhaar",
+    "variant": "qr-invalid",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "dob": "1992-04-18",
+      "address": "14 Fern Road",
+      "state": "North Sound",
+      "masked_id": "XXXX XXXX 3456",
+      "profile": "Supporting"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/aadhaar-qr-mismatch.png",
+    "type": "Aadhaar",
+    "variant": "qr-mismatch",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "dob": "1992-04-18",
+      "address": "14 Fern Road",
+      "state": "North Sound",
+      "masked_id": "XXXX XXXX 3456",
+      "profile": "Supporting"
+    },
+    "regions": {},
+    "mask": null
+  },
+  {
+    "file": "images/unknown-unsupported.png",
+    "type": "Unknown",
+    "variant": "unsupported",
+    "template": "estuary",
+    "identity": "held-01",
+    "expected": {
+      "name": "NORI FERN",
+      "profile": "Library"
+    },
+    "regions": {},
+    "mask": null
+  }
+]

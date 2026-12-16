@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 845" width="1120" height="845" role="img"><title>User workflow</title><desc>How a reviewer moves from a synthetic sample to a documented case decision.</desc><rect width="100%" height="100%" fill="white"/>
+<text x="48" y="38" font-family="Arial,sans-serif" font-size="15" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#126754">FOLIO  /  SYNTHETIC DEMO</text>
+<text x="48" y="77" font-family="Arial,sans-serif" font-size="38" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#102F36">User workflow</text>
+<text x="49" y="117" font-family="Arial,sans-serif" font-size="20" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#466068">How a reviewer moves from a synthetic sample to a documented case decision.</text>
+<polyline points="48,147 1072,147" fill="none" stroke="#CEDCD8" stroke-width="2"/>
+<rect x="52" y="175" width="460" height="84" rx="10" fill="#F2F7F5" stroke="#A9C3B8" stroke-width="1.5"/>
+<text x="70" y="200" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#103E36">Sign in and open a case</text>
+<text x="70" y="229" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">Create a case or reopen one from the queue.</text>
+<polyline points="512,217 594,217" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="594.0,217.0 584.3,222.2 584.3,211.8" fill="#52776D"/>
+<rect x="595" y="175" width="473" height="84" rx="10" fill="#F2F7F5" stroke="#A9C3B8" stroke-width="1.5"/>
+<text x="613" y="200" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#103E36">Add a document</text>
+<text x="613" y="229" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">Pick a sample or upload a registered PNG or JPEG.</text>
+<polyline points="831,259 831,302 560,302 560,340" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="560.0,340.0 554.8,330.3 565.2,330.3" fill="#52776D"/>
+<rect x="304" y="340" width="512" height="107" rx="10" fill="#123A40" stroke="#123A40" stroke-width="1.5"/>
+<text x="322" y="365" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#FFFFFF">Inspect the screening evidence</text>
+<text x="322" y="394" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#E0F2ED">Review OCR fields, score and coverage. Inspect flagged</text>
+<text x="322" y="419" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#E0F2ED">regions and compare linked documents in the case.</text>
+<polyline points="304,394 187,394 187,497" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="187.0,497.0 181.8,487.3 192.2,487.3" fill="#52776D"/>
+<polyline points="816,394 936,394 936,497" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="936.0,497.0 930.8,487.3 941.2,487.3" fill="#52776D"/>
+<polyline points="560,447 560,497" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="560.0,497.0 554.8,487.3 565.2,487.3" fill="#52776D"/>
+<rect x="48" y="498" width="278" height="104" rx="10" fill="#FFF5E2" stroke="#DDBD7B" stroke-width="1.5"/>
+<text x="66" y="523" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#633F10">Revise evidence</text>
+<text x="66" y="552" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#644F30">Correct an editable field,</text>
+<text x="66" y="577" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#644F30">change type or retry OCR.</text>
+<rect x="380" y="498" width="360" height="104" rx="10" fill="#F2F7F5" stroke="#A9C3B8" stroke-width="1.5"/>
+<text x="398" y="523" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#103E36">Record a disposition</text>
+<text x="398" y="552" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">Choose Clear, Escalate or Needs</text>
+<text x="398" y="577" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">review. Enter a reason and save.</text>
+<rect x="794" y="498" width="278" height="104" rx="10" fill="#FFF5E2" stroke="#DDBD7B" stroke-width="1.5"/>
+<text x="812" y="523" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#633F10">Add more evidence</text>
+<text x="812" y="552" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#644F30">Load another sample for</text>
+<text x="812" y="577" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#644F30">the same case.</text>
+<polyline points="48,550 26,550 26,307 362,307 362,339" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="362.0,339.0 356.8,329.3 367.2,329.3" fill="#52776D"/>
+<text x="70" y="288" font-family="Arial,sans-serif" font-size="16" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#52685F">Inspect updated checks</text>
+<polyline points="1072,550 1094,550 1094,217 1068,217" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="1068.0,217.0 1077.7,211.8 1077.7,222.2" fill="#52776D"/>
+<polyline points="560,602 560,650" fill="none" stroke="#52776D" stroke-width="2"/>
+<polygon points="560.0,650.0 554.8,640.3 565.2,640.3" fill="#52776D"/>
+<rect x="304" y="650" width="512" height="101" rx="10" fill="#F2F7F5" stroke="#A9C3B8" stroke-width="1.5"/>
+<text x="322" y="675" font-family="Arial,sans-serif" font-size="22" font-weight="700" dominant-baseline="central" text-anchor="start" fill="#103E36">Reopen or print the report</text>
+<text x="322" y="704" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">Review history shows the saved decision, reviewer, time</text>
+<text x="322" y="729" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#284C44">and evidence version. Export the redacted case report.</text>
+<text x="52" y="803" font-family="Arial,sans-serif" font-size="18" font-weight="400" dominant-baseline="central" text-anchor="start" fill="#466068">A reviewer can record Needs review when evidence is incomplete.</text>
+</svg>

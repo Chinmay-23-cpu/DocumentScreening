@@ -1,0 +1,15 @@
+services:
+  workstation:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - workstation:/data
+    environment:
+      SCREENING_REVIEWER_PASSWORD: ${SCREENING_REVIEWER_PASSWORD:-}
+      SCREENING_ADMIN_PASSWORD: ${SCREENING_ADMIN_PASSWORD:-}
+      SCREENING_RETENTION_DAYS: ${SCREENING_RETENTION_DAYS:-30}
+      SCREENING_RECORDS: ${SCREENING_RECORDS:-on}
+      VISA_CHRONOLOGY_CUE: ${VISA_CHRONOLOGY_CUE:-0}
+volumes:
+  workstation:
