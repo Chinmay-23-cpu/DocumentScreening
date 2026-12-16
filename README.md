@@ -1,6 +1,6 @@
-# Folio — local synthetic document screening
+# ForgeCatch — local synthetic document screening
 
-Folio is a BIET CSE academic prototype for ML-assisted OCR and explainable screening. A reviewer opens a case, loads fictional documents, inspects printed fields and supporting evidence, and records a disposition. The app operates on a single local origin. The triage score cannot establish authenticity, identity, citizenship, domicile or admissibility.
+ForgeCatch is a BIET CSE academic prototype for ML-assisted OCR and explainable screening. A reviewer opens a case, loads fictional documents, inspects printed fields and supporting evidence, and records a disposition. The app operates on a single local origin. The triage score cannot establish authenticity, identity, citizenship, domicile or admissibility.
 
 ## Start with Docker
 
@@ -33,7 +33,7 @@ Open [readiness](http://127.0.0.1:8000/ready) to check both SQLite and a live En
 
 ## Reviewer walkthrough
 
-1. From **Upload**, browse for or drop `samples/passport-clean.png`. Screening starts on the same page and creates a case. **Cancel Verification** returns to the upload card. The viewport reserves space for the future 3D document. Use **Add document to case** and **load a sample** to add **Visa · Clean** and **Aadhaar · Clean**, then select the case in **History**. Its evidence opens in a new tab. Select **Comparison** there. The three documents share compatible printed evidence. Aadhaar is optional supporting evidence.
+1. From **Upload**, browse for or drop `samples/passport-clean.png`. Screening starts on the same page and creates a case. **Cancel Verification** returns to the upload card. The result screen maps the redacted preview onto a rotatable document sheet. Drag to rotate, scroll or pinch to zoom, and use Reset view to restore its initial position. Use **Add document to case** and **load a sample** to add **Visa · Clean** and **Aadhaar · Clean**, then select the case in **History**. Its evidence opens in a new tab. Select **Comparison** there. The three documents share compatible printed evidence. Aadhaar is optional supporting evidence.
 2. In a new case, load **Passport · Portrait**. Expand the failed visual finding, select **Highlight region**, then **Heatmap**. The outline locates the observation and the cells show local edge density. The text and stamp samples use local background difference and matched stamp ink respectively. Zoom and scroll to inspect the image.
 3. Load **Passport · Blur**. Check the capture explanation, coverage and **Needs review** status. **Change type** and **Retry analysis** create new evidence revisions. Under **Extracted fields**, correct a supported field to see the OCR value and reviewed value together.
 4. Load **Passport · Hit**. Read the **Simulated** watchlist finding and its explicit High override. Use **Record review** to select a disposition and enter a reason. Reopen the case in **History** and select **Report** to print or save a redacted report.

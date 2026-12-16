@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { api, ApiError, type Case, type Sample } from "./api";
+import { DocumentPreview } from "./DocumentPreview";
 import { Icon } from "./Icon";
 
 type Props = {
@@ -18,20 +19,6 @@ type Verification = {
   cancelRequested: boolean;
 };
 
-function DocumentModel() {
-  return <div className="model" aria-hidden="true">
-    <div className="model-shadow"/>
-    <div className="model-guide"/>
-    <div className="plate plate-bottom"/>
-    <div className="plate plate-middle"/>
-    <div className="plate plate-top">
-      <div className="plate-head"><Icon n="globe" size={17}/><b/><i/></div>
-      <div className="plate-data"><div className="id-photo"><Icon n="user" size={46}/></div>
-        <div className="id-fields"><b/><i/><i/><i/><i/></div><div className="id-seal"><Icon n="globe" size={22}/></div></div>
-      <div className="id-machine"/>
-    </div>
-  </div>;
-}
 export function Intake({c, ensureCase, update, run, busy}: Props) {
   const input = useRef<HTMLInputElement>(null);
   const [dragging,setDragging] = useState(false);
@@ -142,10 +129,8 @@ export function Intake({c, ensureCase, update, run, busy}: Props) {
   </div>;
 
   if (latest && !adding) return <div className="result-area">
-    <section className="result-card" aria-labelledby="result-title">
-      <DocumentModel/><span className="status-tag neutral">Placeholder</span>
-      <h2 id="result-title">3D document preview</h2>
-      <p>The interactive 3D document will appear here.</p>
+    <section className="result-card" aria-label="Screening result">
+      <DocumentPreview key={latest.id+"-"+latest.version} caseId={c!.id} doc={latest}/>
       <p className="result-status" role="status">{attempt?.state==="Failed"?attempt.detail:latest.type+" · Screening complete"}</p>
       <button className="btn" disabled={busy} onClick={()=>{setAdding(true);setProblem("");}}>Add document to case</button>
     </section>
@@ -159,7 +144,6 @@ export function Intake({c, ensureCase, update, run, busy}: Props) {
       <div className="upload-emblem"><Icon n="cloudUp" size={32}/></div>
       <h2 id="upload-title">Upload file</h2>
       <p>Drag and drop a bundled synthetic identity document here, browse local files, or <button className="sample-link" aria-expanded={!!samples} disabled={busy} onClick={library}>load a sample</button>.</p>
-      <div className="formats" aria-label="Supported formats and size"><span>JPG</span><span>PNG</span><span>900 KiB max</span></div>
       <input ref={input} className="sr-only" aria-label="Image file" type="file" tabIndex={-1} disabled={busy} accept="image/png,image/jpeg"
         onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)screen({file});}}/>
       <button className="browse-button" disabled={busy} onClick={()=>input.current?.click()}>Browse Secure Files</button>

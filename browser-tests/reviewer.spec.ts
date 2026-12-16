@@ -31,7 +31,7 @@ async function sample(page:Page,id:string){
   await page.getByRole("button",{name:"load a sample"}).click();
   await page.getByLabel("Sample",{exact:true}).selectOption(id);
   await page.getByRole("button",{name:"Screen sample"}).click();
-  await expect(page.getByRole("heading",{name:"3D document preview"})).toBeVisible({timeout:90000});
+  await expect(page.getByRole("region",{name:"Screening result"})).toBeVisible({timeout:90000});
   await expect(page.getByText("Image processing failed.",{exact:false})).toHaveCount(0);
 }
 test.beforeEach(async({page})=>{
@@ -41,9 +41,44 @@ test.beforeEach(async({page})=>{
   await expect(page.getByRole("heading",{name:"Document Intake & Verification",exact:true})).toBeVisible();
 });
 test("real OCR, linked evidence, human correction, reload and redacted report",async({page})=>{
-  await expect(page.getByRole("heading",{name:"3D document preview"})).toHaveCount(0);
+  await expect(page.getByRole("region",{name:"Screening result"})).toHaveCount(0);
   await page.getByLabel("Image file").setInputFiles(path.resolve("samples/passport-clean.png"));
-  await expect(page.getByRole("heading",{name:"3D document preview"})).toBeVisible({timeout:90000});
+  await expect(page.getByRole("region",{name:"Screening result"})).toBeVisible({timeout:90000});
+  const front=page.getByRole("img",{name:"Passport redacted document front"});
+  await expect(front).toBeVisible();
+  expect(await front.evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await page.getByRole("button",{name:"Compare with original document"}).click();
+  const original=page.getByRole("img",{name:"Passport original document"});
+  await expect.poll(()=>original.evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  const originalStage=page.getByRole("group",{name:"Interactive original preview"});
+  const screenedSheet=page.locator(".document-stage .document-orbit").first();
+  const originalSheet=originalStage.locator(".document-orbit");
+  const baseline=await screenedSheet.evaluate(el=>getComputedStyle(el).transform);
+  await originalStage.press("ArrowRight");
+  await expect(screenedSheet).not.toHaveCSS("transform",baseline);
+  await originalStage.hover();
+  await page.mouse.wheel(0,-120);
+  await expect(page.getByLabel("Zoom level")).not.toHaveText("100%");
+  await expect(originalSheet).toHaveCSS("transform",await screenedSheet.evaluate(el=>getComputedStyle(el).transform));
+  await expect(originalSheet).toHaveCSS("width",await screenedSheet.evaluate(el=>getComputedStyle(el).width));
+  await page.getByRole("button",{name:"Reset view"}).click();
+  await page.getByRole("button",{name:"Hide original"}).click();
+  await expect(original).toHaveCount(0);
+  const stage=page.getByRole("group",{name:"Interactive document preview"});
+  const sheet=stage.locator(".document-orbit");
+  const initial=await sheet.evaluate(el=>getComputedStyle(el).transform);
+  const bounds=(await stage.boundingBox())!;
+  await page.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x+bounds.width/2+60,bounds.y+bounds.height/2+25,{steps:4});
+  await page.mouse.up();
+  await expect(sheet).not.toHaveCSS("transform",initial);
+  await page.mouse.wheel(0,-150);
+  await expect(page.getByLabel("Zoom level")).not.toHaveText("100%");
+  await page.getByRole("button",{name:"Reset view"}).click();
+  await expect(sheet).toHaveCSS("transform",initial);
+  await page.getByRole("button",{name:"Zoom in"}).click();
+  await expect(page.getByLabel("Zoom level")).toHaveText("125%");
   const intake=page;
   await sample(intake,"visa-clean");
   await sample(intake,"aadhaar-clean");
@@ -132,7 +167,8 @@ test("pixel anomaly, benign poor capture, Simulated exact hit, and saved escalat
 test("workspace fits desktop and mobile and rejects unsupported input inline",async({page},testInfo)=>{
   await page.setViewportSize({width:920,height:722});
   await page.evaluate(()=>document.fonts.ready);
-  await expect(page.getByText("AI Engine Online")).toBeVisible();
+  await expect(page.getByText("AI Engine Online")).toHaveCount(0);
+  await expect(page.getByText("900 KiB max")).toHaveCount(0);
   await page.screenshot({path:testInfo.outputPath("workspace-desktop.png")});
   for (const width of [768,390,320]) {
     await page.setViewportSize({width,height:844});
@@ -142,7 +178,7 @@ test("workspace fits desktop and mobile and rejects unsupported input inline",as
   }
   await page.getByLabel("Image file").setInputFiles({name:"notes.txt",mimeType:"text/plain",buffer:Buffer.from("demo")});
   await expect(page.getByRole("alert")).toContainText("synthetic PNG or JPEG");
-  await expect(page.getByRole("heading",{name:"3D document preview"})).toHaveCount(0);
+  await expect(page.getByRole("region",{name:"Screening result"})).toHaveCount(0);
   await expect(page).not.toHaveURL(/#C-/);
 });
 
@@ -160,12 +196,12 @@ test("upload, processing and result occupy the same workspace",async({page},test
     await expect(page.getByRole("heading",{name:"Document Processing & AI Verification"})).toBeVisible();
     await expect(page.getByRole("progressbar")).toBeVisible();
     await expect(page.getByRole("heading",{name:"Upload file"})).toHaveCount(0);
-    await expect(page.getByRole("heading",{name:"3D document preview"})).toHaveCount(0);
+    await expect(page.getByRole("region",{name:"Screening result"})).toHaveCount(0);
     await page.screenshot({path:testInfo.outputPath("processing.png")});
     await expect(page.getByRole("button",{name:"Cancel Verification"})).toBeVisible();
     await expect(page.locator(".scan-emblem")).toHaveCSS("animation-name","verification-spin");
   } finally { release(); }
-  await expect(page.getByRole("heading",{name:"3D document preview"})).toBeVisible();
+  await expect(page.getByRole("region",{name:"Screening result"})).toBeVisible();
   await expect(page.getByRole("progressbar")).toHaveCount(0);
 });
 
@@ -191,4 +227,55 @@ test("cancel restores upload and the same case accepts another document",async({
   expect(request.url()).toContain("verification_id=");
   await sample(page,"passport-clean");
   expect((await (await page.request.get("/api/cases/"+cid)).json()).documents).toHaveLength(1);
+});
+
+test("sidebar preference, case skeleton and inline sample transition",async({page})=>{
+  await page.getByRole("button",{name:"Collapse sidebar"}).click();
+  let releaseList!:()=>void;
+  const listGate=new Promise<void>(resolve=>{releaseList=resolve;});
+  await page.route("**/api/cases?view=history",async route=>{await listGate;await route.continue();});
+  await page.getByRole("button",{name:"History",exact:true}).click();
+  try {
+    await expect(page.locator(".preview-list")).toBeVisible();
+    await expect(page.getByRole("button",{name:"Expand sidebar"})).toBeVisible();
+  } finally {releaseList();}
+  await expect(page.locator(".preview-list")).toHaveCount(0);
+  await page.getByRole("button",{name:"Upload",exact:true}).click();
+  await page.getByRole("button",{name:"Expand sidebar"}).click();
+  await page.getByRole("button",{name:"load a sample"}).click();
+  let releaseSample!:()=>void;
+  const sampleGate=new Promise<void>(resolve=>{releaseSample=resolve;});
+  await page.route("**/api/cases/*/samples?*",async route=>{await sampleGate;await route.continue();});
+  await page.getByRole("button",{name:"Screen sample"}).click();
+  try {
+    await expect(page.getByRole("button",{name:"Cancel Verification"})).toBeVisible();
+    await expect(page.locator(".workspace-rail")).toBeVisible();
+    expect((await page.locator(".work-body").boundingBox())!.x).toBeGreaterThan(0);
+  } finally {releaseSample();}
+  await expect(page.locator(".result-card")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Collapse sidebar"})).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole("button",{name:"Toggle navigation"}).click();
+  await expect(page.getByRole("navigation")).toBeVisible();
+  await page.getByRole("button",{name:"Toggle navigation"}).click();
+  await expect(page.getByRole("navigation")).toBeHidden();
+});
+test("ForgeCatch login cycles specimen images and responds to hover",async({page},testInfo)=>{
+  await expect(page.locator(".rail-brand strong")).toHaveText("ForgeCatch");
+  await page.getByRole("button",{name:"Sign out"}).click();
+  await expect(page).toHaveTitle(/ForgeCatch/);
+  await expect(page.getByText("BIET · CSE")).toHaveCount(0);
+  await expect(page.getByRole("img",{name:"Aadhaar specimen"})).toBeVisible();
+  await expect(page.getByRole("img",{name:"PAN specimen"})).toBeVisible({timeout:10000});
+  const visa = page.getByRole("img",{name:"Visa specimen"});
+  await expect.poll(()=>visa.evaluate(el=>(el as HTMLImageElement).naturalWidth),{timeout:10000}).toBeGreaterThan(0);
+  const stage=page.locator(".showcase-stage");
+  await stage.hover({position:{x:80,y:65}});
+  await expect(page.locator(".showcase-card")).toHaveCSS("animation-name","none");
+  await expect(page.locator(".showcase-tilt")).not.toHaveCSS("transform","none");
+  await expect(page.getByRole("group",{name:"Select document specimen"})).toHaveCount(0);
+  await expect(page.getByText("Image credits")).toHaveCount(0);
+  await expect(page.getByText("Synthetic demo",{exact:true})).toHaveCount(0);
+  await expect(page.getByText("Local processing",{exact:true})).toHaveCount(0);
+  await page.screenshot({path:testInfo.outputPath("forgecatch-login.png")});
 });

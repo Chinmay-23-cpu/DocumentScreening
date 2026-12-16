@@ -30,4 +30,4 @@ const paths:Record<string,string>={
  activity:"M2 12h5l3-8 4 16 3-8h5", compare:"M4 4h6v16H4z M14 4h6v16h-6z"
 };
 export function Icon({n,size=18}:{n:string;size?:number}){return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[n]}/></svg>}
-export function Brand(){return <div className="brand"><span className="brand-mark"><i/><i/><i/></span>Folio</div>}
+export function Brand(){return <div className="brand"><span className="brand-mark"><i/><i/><i/></span>ForgeCatch</div>}

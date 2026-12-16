@@ -33,7 +33,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="Folio • synthetic screening", version="1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title="ForgeCatch • synthetic screening", version="1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
 
 
 @app.middleware("http")
@@ -303,6 +303,16 @@ def correct(cid: str,did: str,body: Correction,user=Depends(actor)):
     return evidence(case)
 
 
+@app.get("/api/cases/{cid}/documents/{did}/original")
+def original(cid: str, did: str, _user=Depends(actor)):
+    doc = document(load(cid), did)
+    if not doc["has_preview"]:
+        raise HTTPException(404, "Preview suppressed.")
+    # Upload admission matches decoded pixels to this bundled synthetic source.
+    data = samples.sample_bytes(doc["_sample"])
+    return Response(data, media_type="image/jpeg" if data.startswith(bytes.fromhex("ffd8")) else "image/png")
+
+
 @app.get("/api/cases/{cid}/documents/{did}/preview")
 def preview(cid: str,did: str,_user=Depends(actor)):
     doc = document(load(cid),did)
@@ -327,8 +337,8 @@ def decide(cid: str,body: Decision,user=Depends(actor)):
 def report(cid: str,user=Depends(actor)):
     case = load(cid)
     esc = lambda v: html.escape(str(v))
-    parts = ["<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'><title>Redacted case report</title><style>html{background:#031427;color:#d3e4fe}body{font:14px/1.55 Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums lining-nums;max-width:840px;margin:2rem auto;padding:0 1rem;overflow-wrap:anywhere}h1{font-size:2rem;letter-spacing:-.02em}h1,h2{font-weight:600}h2{border-bottom:1px solid #334155;padding-bottom:.5rem;margin-top:2rem}ul{background:#102034;border:1px solid #334155;border-radius:8px;padding:1rem 2rem}li{margin:.5rem 0}button{background:#059669;color:#001c10;border:0;border-radius:4px;padding:.5rem 1rem;cursor:pointer;font:inherit;font-weight:600}button:focus-visible{outline:2px solid #68dba9;outline-offset:3px}@media print{html,ul{background:white;color:black}body{margin:0}button{display:none}h2{break-after:avoid}}</style>",
-             "<button onclick='window.print()'>Print report</button><p>Synthetic demo · BIET CSE</p>",
+    parts = ["<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'><title>ForgeCatch | Redacted case report</title><style>html{background:#031427;color:#d3e4fe}body{font:14px/1.55 Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums lining-nums;max-width:840px;margin:2rem auto;padding:0 1rem;overflow-wrap:anywhere}h1{font-size:2rem;letter-spacing:-.02em}h1,h2{font-weight:600}h2{border-bottom:1px solid #334155;padding-bottom:.5rem;margin-top:2rem}ul{background:#102034;border:1px solid #334155;border-radius:8px;padding:1rem 2rem}li{margin:.5rem 0}button{background:#059669;color:#001c10;border:0;border-radius:4px;padding:.5rem 1rem;cursor:pointer;font:inherit;font-weight:600}button:focus-visible{outline:2px solid #68dba9;outline-offset:3px}@media print{html,ul{background:white;color:black}body{margin:0}button{display:none}h2{break-after:avoid}}</style>",
+             "<button onclick='window.print()'>Print report</button><p>Synthetic demo </p>",
              f"<h1>Screening report · {esc(cid)}</h1><p>Evidence version {case['version']} · {esc(case['status'])}</p>",
              "<p>For human review of synthetic evidence. This screening cannot establish authenticity, identity or legal status.</p>",
              f"<h2>Case assessment</h2><p>{esc(case['score']['level'])} · {esc(case['score']['total'])}/100 · {esc(case['score']['status'])}</p>"]

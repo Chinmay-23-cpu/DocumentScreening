@@ -1,0 +1,18 @@
+.showcase {position:relative;flex:1;display:grid;justify-items:center;align-content:center;width:100%;min-height:260px;margin:12px 0}
+.showcase-stage {width:min(100%,475px);height:clamp(210px,24vh,320px);display:grid;place-items:center;position:relative;perspective:950px;touch-action:pan-y}
+.showcase-tilt {width:min(82%,350px);aspect-ratio:1.63;transform-style:preserve-3d;transition:transform .16s ease-out}
+.showcase-tilt[data-document="Visa"] {aspect-ratio:1.43}
+.showcase-card {position:relative;width:100%;height:100%;transform-style:preserve-3d;transform:rotateX(7deg) rotateY(-12deg) rotateZ(-3deg)}
+.showcase-card::before {content:"";position:absolute;inset:0;border-radius:9px;background:#b4c5bc;transform:translateZ(-2px);box-shadow:0 12px 28px #00171855}
+.showcase-card img {display:block;width:100%;height:100%;object-fit:cover;object-position:center bottom;border-radius:8px;transform:translateZ(1px);user-select:none;pointer-events:none}
+@media(prefers-reduced-motion:no-preference) {
+  .showcase-card:not(.manual) {animation:specimen-turn 5.4s ease-in-out -1.2s infinite}
+}
+@keyframes specimen-turn {
+  0% {transform:rotateX(7deg) rotateY(90deg) rotateZ(-3deg)}
+  22% {transform:rotateX(8deg) rotateY(15deg) rotateZ(-3deg)}
+  74% {transform:rotateX(-4deg) rotateY(-14deg) rotateZ(2deg)}
+  100% {transform:rotateX(7deg) rotateY(-90deg) rotateZ(-3deg)}
+}
+@media(prefers-reduced-motion:reduce) {.showcase-tilt{transition:none}}
+@media(max-width:720px) {.showcase{min-height:auto;margin:6px 0}.showcase-stage{height:145px}.showcase-tilt{width:192px}}

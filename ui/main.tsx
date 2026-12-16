@@ -1,3 +1,4 @@
+import { DocumentShowcase } from "./DocumentShowcase";
 import { useState,useEffect,useRef,type FormEvent,type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { api,ApiError,type User,type Case,type Summary,type Evidence,type Finding,type Score,type Region } from "./api";
@@ -23,16 +24,23 @@ function Dialog({title,children,close}:{title:string;children:ReactNode;close:()
   return <dialog ref={ref} aria-labelledby="dlg-title" onCancel={e=>{e.preventDefault();close()}}><header className="row between"><h2 id="dlg-title">{title}</h2><button className="iconbtn" onClick={close} aria-label="Close dialog"><Icon n="close"/></button></header>{children}</dialog>
 }
 function Notice({message}:{message:string}){return <p role="alert" className="notice"><Icon n="alert"/>{message}</p>}
-function BrandArt(){return <div className="art" aria-hidden="true"><div className="artgrid"/><div className="sheet backsheet"/><div className="sheet midsheet"/><div className="sheet frontsheet"><div className="sheethead"><Icon n="stack" size={22}/>SYNTHETIC DEMO</div><div className="sheetbody"><div className="portrait"><i/><b/></div><div className="lines"><b/><i/><i/><i/><i/></div></div><div className="machine">FOLIO&lt;SYNTHETIC&lt;DEMO&lt;&lt;&lt;&lt;<br/>SPECIMEN&lt;&lt;&lt;LOCAL&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;</div><div className="scanline"/></div></div>}
 function Login({logged}:{logged:(u:User)=>void}){
   const [username,setU]=useState("reviewer"),[password,setP]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false);
   async function submit(e:FormEvent){e.preventDefault();setBusy(true);setError("");try{await api("/login","POST",{username,password});logged(await api<User>("/me"))}catch(err){setError(reason(err))}finally{setBusy(false)}}
-  return <main className="login"><section className="login-cover"><Brand/><div className="intro"><span className="eyebrow">BIET · CSE</span><h1>Document screening<br/>workstation</h1><p>Review synthetic documents, inspect evidence, and record a case decision.</p></div><BrandArt/><div className="coverfoot"><span className="demo-chip">Synthetic demo</span><span>Local processing</span></div></section><section className="login-side"><form onSubmit={submit} className="login-form"><div className="login-icon"><Icon n="lock" size={24}/></div><h2>Reviewer sign in</h2><p>Use your local workstation credentials.</p><label>Username<input autoComplete="username" required value={username} onChange={e=>setU(e.target.value)}/></label><label>Password<input type="password" autoComplete="current-password" required value={password} onChange={e=>setP(e.target.value)}/></label>{error&&<Notice message={error}/>}<Button type="submit" primary disabled={busy}>{busy?"Signing in…":"Sign in"}</Button><details><summary>Local login setup</summary><p>On the workstation, run <code>python -m screening.manage credentials</code> in the project environment.</p></details></form></section></main>
+  return <main className="login"><section className="login-cover"><Brand/><div className="intro"><h1>Document screening<br/>workstation</h1><p>Review synthetic documents, inspect evidence, and record a case decision.</p></div><DocumentShowcase/></section><section className="login-side"><form onSubmit={submit} className="login-form"><div className="login-icon"><Icon n="lock" size={24}/></div><h2>Reviewer sign in</h2><p>Use your local workstation credentials.</p><label>Username<input autoComplete="username" required value={username} onChange={e=>setU(e.target.value)}/></label><label>Password<input type="password" autoComplete="current-password" required value={password} onChange={e=>setP(e.target.value)}/></label>{error&&<Notice message={error}/>}<Button type="submit" primary disabled={busy}>{busy?"Signing in…":"Sign in"}</Button><details><summary>Local login setup</summary><p>On the workstation, run <code>python -m screening.manage credentials</code> in the project environment.</p></details></form></section></main>
+}
+function Skeleton({view="workspace"}:{view?:"workspace"|"list"|"case"}) {
+  return <div className={"loading-preview preview-"+view} role="status">
+    <span className="sr-only">Loading {view}…</span>
+    <div className="preview-shapes" aria-hidden="true">
+      <i/><i/><i/><i/>
+    </div>
+  </div>;
 }
 function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   useEffect(() => { api<User>("/me").then(setUser).catch(() => setUser(null)); }, []);
-  if (user === undefined) return <main className="initial" role="status">Opening workstation…</main>;
+  if (user === undefined) return <main className="startup-preview"><Skeleton/></main>;
   if (!user) return <Login logged={setUser}/>;
   return <Workstation user={user} signOut={() => setUser(null)}/>;
 }
@@ -44,20 +52,15 @@ const destinations = [
   { hash: "queue", label: "Review pending", icon: "inspect" }
 ];
 function Workstation({user, signOut}: {user: User; signOut: () => void}) {
-  const [engine,setEngine] = useState("Checking engine");
-  useEffect(() => {
-    api<{english_ocr:boolean}>("/ready").then(data=>setEngine(data.english_ocr?"AI Engine Online":"Engine offline"))
-      .catch(()=>setEngine("Engine offline"));
-  }, []);
   const [route, setRoute] = useState(location.hash.slice(1));
   useEffect(() => {
     const navigate = () => setRoute(location.hash.slice(1));
     window.addEventListener("hashchange", navigate);
     return () => window.removeEventListener("hashchange", navigate);
   }, []);
-  return <WorkspacePage key={route} route={route} engine={engine} user={user} signOut={signOut}/>;
+  return <WorkspacePage key={route} route={route} user={user} signOut={signOut}/>;
 }
-function WorkspacePage({route,user,signOut,engine}: {route: string; engine: string; user: User; signOut: () => void}) {
+function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut: () => void}) {
   const list = destinations.find(item => item.hash === route && item.hash);
   const evidenceId = route.startsWith("evidence/") ? route.slice("evidence/".length) : "";
   const section = list?.label ?? (evidenceId ? "Case evidence" : "Upload");
@@ -67,6 +70,7 @@ function WorkspacePage({route,user,signOut,engine}: {route: string; engine: stri
   const [busy,setBusy] = useState("");
   const [error,setError] = useState("");
   const [filter,setFilter] = useState("");
+  const [collapsed,setCollapsed] = useState(()=>sessionStorage.getItem("sidebar-collapsed")==="true");
   const [navOpen,setNavOpen] = useState(false);
   const lock = useRef(false);
   const mounted = useRef(true);
@@ -106,7 +110,7 @@ function WorkspacePage({route,user,signOut,engine}: {route: string; engine: stri
   useEffect(() => {
     if (!evidenceId) return;
     const previous = document.title;
-    document.title = "Case evidence · " + evidenceId;
+    document.title = "ForgeCatch | Case evidence · " + evidenceId;
     return () => {document.title = previous;};
   }, [evidenceId]);
   function adopt(c: Case) {
@@ -143,14 +147,16 @@ function WorkspacePage({route,user,signOut,engine}: {route: string; engine: stri
       history.replaceState(null,"",location.pathname);
     } else if (hash!==route) location.hash=hash;
   }
-  return <div className="console">
+  return <div className={"console"+(collapsed?" sidebar-collapsed":"")+(processing?" processing-screen":"")}>
     <aside className="workspace-rail">
-      <div className="rail-brand"><Icon n="shield" size={28}/><div><strong>Enterprise Admin</strong><small>Secure Workspace</small></div>
+      <div className="rail-brand"><Icon n="shield" size={28}/><div><strong>ForgeCatch</strong><small>Secure Workspace</small></div>
+        <button className="desktop-nav-toggle iconbtn" aria-label={collapsed?"Expand sidebar":"Collapse sidebar"} aria-controls="workspace-nav" aria-expanded={!collapsed}
+          onClick={()=>{sessionStorage.setItem("sidebar-collapsed",String(!collapsed));setCollapsed(!collapsed);}}><Icon n="menu"/></button>
         <button className="mobile-nav-toggle iconbtn" aria-label="Toggle navigation" aria-controls="workspace-nav" aria-expanded={navOpen} onClick={()=>setNavOpen(!navOpen)}><Icon n="menu"/></button>
       </div>
       <nav id="workspace-nav" aria-label="Main navigation" className={navOpen?"rail-nav expanded":"rail-nav"}>
-        {destinations.map(item=><button key={item.hash} disabled={!!busy} aria-current={section===item.label?"page":undefined} onClick={()=>navigate(item.hash)}>
-          <Icon n={item.icon} size={20}/>{item.label}
+        {destinations.map(item=><button key={item.hash} aria-label={item.label} title={item.label} disabled={!!busy} aria-current={section===item.label?"page":undefined} onClick={()=>navigate(item.hash)}>
+          <Icon n={item.icon} size={20}/><span>{item.label}</span>
         </button>)}
       </nav>
       <div className="rail-profile"><span className="profile-avatar"><Icon n="user" size={19}/></span><div><strong>User Profile</strong><small>{user.username}</small></div>
@@ -161,20 +167,20 @@ function WorkspacePage({route,user,signOut,engine}: {route: string; engine: stri
         <div><h1>{list || evidenceId?section:processing?"Document Processing & AI Verification":"Document Intake & Verification"}</h1>
           {!processing&&!evidenceId&&<p>{list?descriptions[section]:"Upload synthetic identity documents for local AI-assisted fraud analysis."}</p>}</div>
         {list?<Button icon="add" disabled={!!busy} onClick={()=>void run(async()=>{const c=await api<Case>("/cases","POST",{});location.hash=c.id;})}>New case</Button>:
-          <span className={"engine-status"+(processing?" secure":engine==="AI Engine Online"?"":" inactive")} role="status"><i/>{processing?"Secure mode active":engine}</span>}
+          processing&&<span className="engine-status secure" role="status"><i/>Secure mode active</span>}
       </header>
       {error&&<Notice message={error}/>}
       {!ready&&error&&<Button onClick={load}>Try again</Button>}
       <div role="status" className="sr-only">{busy}</div>
       {list?<>
     <section className="panel"><div className="panel-head"><h2>{section==="History"?"Screening cases":section+" cases"}</h2><label className="search"><Icon n="search" size={16}/><input aria-label="Search cases" placeholder="Search cases" value={filter} onChange={e=>setFilter(e.target.value)}/></label></div>
-    {shown.length?<div className="scroll"><table><thead><tr><th>Case ID</th><th>Opened</th><th>Status</th><th>Version</th><th/></tr></thead><tbody>{shown.map(c=><tr key={c.id}><td><a className="link case-id case-log-link" href={"#evidence/"+encodeURIComponent(c.id)} target="_blank" rel="noopener noreferrer" title="Open case evidence in a new tab">{shortId(c.id)}</a></td><td>{date(c.created_at)}</td><td><Badge value={c.status}/></td><td>v{c.version}</td><td><Icon n="next" size={16}/></td></tr>)}</tbody></table></div>:<div className="empty"><span className="empty-icon"><Icon n="folder" size={30}/></span><h3>{!ready?"Loading cases":filter?"No matching cases":section==="Flagged"?"No flagged cases":section==="Review pending"?"No cases awaiting review":"No screening history"}</h3><p>{filter?"Try another case ID or status.":section==="History"?"Upload a document to start a case.":descriptions[section]}</p></div>}</section>
+    {!ready&&!error?<Skeleton view="list"/>:shown.length?<div className="scroll"><table><thead><tr><th>Case ID</th><th>Opened</th><th>Status</th><th>Version</th><th/></tr></thead><tbody>{shown.map(c=><tr key={c.id}><td><a className="link case-id case-log-link" href={"#evidence/"+encodeURIComponent(c.id)} target="_blank" rel="noopener noreferrer" title="Open case evidence in a new tab">{shortId(c.id)}</a></td><td>{date(c.created_at)}</td><td><Badge value={c.status}/></td><td>v{c.version}</td><td><Icon n="next" size={16}/></td></tr>)}</tbody></table></div>:<div className="empty"><span className="empty-icon"><Icon n="folder" size={30}/></span><h3>{!ready?"Loading cases":filter?"No matching cases":section==="Flagged"?"No flagged cases":section==="Review pending"?"No cases awaiting review":"No screening history"}</h3><p>{filter?"Try another case ID or status.":section==="History"?"Upload a document to start a case.":descriptions[section]}</p></div>}</section>
 
       </>:ready&&evidenceId&&current?<div className="case-evidence-page">
         {current.documents.length?<CaseView c={current} setCase={adopt} run={run} busy={!!busy}/>:
           <section className="panel empty"><h2>No documents in this case</h2><a className="link" href={"#"+encodeURIComponent(current.id)}>Open upload workspace</a></section>}
       </div>:ready?<Intake c={current} ensureCase={ensureCase} update={adopt} run={run} busy={!!busy}/>:
-        !error&&<p role="status">Opening case…</p>}
+        !error&&<Skeleton view="case"/>}
     </main>
   </div>;
 }

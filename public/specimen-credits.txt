@@ -1,0 +1,15 @@
+ForgeCatch login specimen photography
+
+Aadhaar — A sample of Aadhaar card, by PageImp.
+https://commons.wikimedia.org/wiki/File:A_sample_of_Aadhaar_card.jpg
+
+PAN — A sample of Permanent Account Number (PAN) Card, by PageImp.
+https://commons.wikimedia.org/wiki/File:A_sample_of_Permanent_Account_Number_(PAN)_Card.jpg
+
+Both specimen images are licensed under Creative Commons Attribution-ShareAlike 4.0 International.
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Visa — Visum Indien anon, by Dmfisc. The author permits reuse and modification.
+https://commons.wikimedia.org/wiki/File:Visum_Indien_anon.png
+
+The files are bundled as published. ForgeCatch frames and rotates the images in the browser.
