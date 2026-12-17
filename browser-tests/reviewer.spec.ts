@@ -36,6 +36,7 @@ async function sample(page:Page,id:string){
 }
 test.beforeEach(async({page})=>{
   await page.goto("/");
+  await page.locator(".guest-auth-actions").getByRole("button",{name:"Sign in",exact:true}).click();
   await page.getByLabel("Password",{exact:true}).fill(process.env.FOLIO_BROWSER_PASSWORD!);
   await page.getByRole("button",{name:"Sign in"}).click();
   await expect(page.getByRole("heading",{name:"Document Intake & Verification",exact:true})).toBeVisible();
@@ -278,6 +279,14 @@ test("sidebar preference, case skeleton and inline sample transition",async({pag
 test("ForgeCatch login cycles specimen images and responds to hover",async({page},testInfo)=>{
   await expect(page.locator(".rail-brand strong")).toHaveText("ForgeCatch");
   await page.getByRole("button",{name:"Sign out"}).click();
+  await expect(page.getByRole("heading",{name:"Document screening workspace",exact:true})).toBeVisible();
+  const guestAuth=page.locator(".guest-auth-actions");
+  await guestAuth.getByRole("button",{name:"Sign up",exact:true}).click();
+  await expect(page.getByLabel("Password",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Back to guest dashboard"}).click();
+  await expect(page.getByRole("heading",{name:"Document screening workspace",exact:true})).toBeVisible();
+  await guestAuth.getByRole("button",{name:"Sign in",exact:true}).click();
+  await expect(page.getByLabel("Password",{exact:true})).toBeVisible();
   await expect(page).toHaveTitle(/ForgeCatch/);
   await expect(page.getByText("BIET · CSE")).toHaveCount(0);
   await expect(page.getByRole("img",{name:"Aadhaar specimen"})).toBeVisible();

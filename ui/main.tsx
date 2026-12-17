@@ -6,6 +6,7 @@ import { Brand,Icon } from "./Icon";
 import "./style.css";
 import "./workspace.css";
 import { Intake } from "./Intake";
+import { GuestDashboard } from "./GuestDashboard";
 
 const label=(value:string)=>value.replaceAll("_"," ").replace(/^./,s=>s.toUpperCase());
 const date=(value:string)=>new Intl.DateTimeFormat(undefined,{dateStyle:"medium",timeStyle:"short"}).format(new Date(value));
@@ -24,10 +25,10 @@ function Dialog({title,children,close}:{title:string;children:ReactNode;close:()
   return <dialog ref={ref} aria-labelledby="dlg-title" onCancel={e=>{e.preventDefault();close()}}><header className="row between"><h2 id="dlg-title">{title}</h2><button className="iconbtn" onClick={close} aria-label="Close dialog"><Icon n="close"/></button></header>{children}</dialog>
 }
 function Notice({message}:{message:string}){return <p role="alert" className="notice"><Icon n="alert"/>{message}</p>}
-function Login({logged}:{logged:(u:User)=>void}){
+function Login({logged,onGuest}:{logged:(u:User)=>void;onGuest:()=>void}){
   const [username,setU]=useState("reviewer"),[password,setP]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false);
   async function submit(e:FormEvent){e.preventDefault();setBusy(true);setError("");try{await api("/login","POST",{username,password});logged(await api<User>("/me"))}catch(err){setError(reason(err))}finally{setBusy(false)}}
-  return <main className="login"><section className="login-cover"><Brand/><div className="intro"><h1>Document screening<br/>workstation</h1><p>Review synthetic documents, inspect evidence, and record a case decision.</p></div><DocumentShowcase/></section><section className="login-side"><form onSubmit={submit} className="login-form"><div className="login-icon"><Icon n="lock" size={24}/></div><h2>Reviewer sign in</h2><p>Use your local workstation credentials.</p><label>Username<input autoComplete="username" required value={username} onChange={e=>setU(e.target.value)}/></label><label>Password<input type="password" autoComplete="current-password" required value={password} onChange={e=>setP(e.target.value)}/></label>{error&&<Notice message={error}/>}<Button type="submit" primary disabled={busy}>{busy?"Signing in…":"Sign in"}</Button><details><summary>Local login setup</summary><p>On the workstation, run <code>python -m screening.manage credentials</code> in the project environment.</p></details></form></section></main>
+  return <main className="login"><section className="login-cover"><Brand/><div className="intro"><h1>Document screening<br/>workstation</h1><p>Review synthetic documents, inspect evidence, and record a case decision.</p></div><DocumentShowcase/></section><section className="login-side"><form onSubmit={submit} className="login-form"><button type="button" className="login-back" onClick={onGuest}><Icon n="back" size={15}/>Back to guest dashboard</button><div className="login-icon"><Icon n="lock" size={24}/></div><h2>Reviewer sign in</h2><p>Use your local workstation credentials.</p><label>Username<input autoComplete="username" required value={username} onChange={e=>setU(e.target.value)}/></label><label>Password<input type="password" autoComplete="current-password" required value={password} onChange={e=>setP(e.target.value)}/></label>{error&&<Notice message={error}/>}<Button type="submit" primary disabled={busy}>{busy?"Signing in…":"Sign in"}</Button><details><summary>Local login setup</summary><p>On the workstation, run <code>python -m screening.manage credentials</code> in the project environment.</p></details></form></section></main>
 }
 function Skeleton({view="workspace"}:{view?:"workspace"|"list"|"case"}) {
   return <div className={"loading-preview preview-"+view} role="status">
@@ -39,10 +40,37 @@ function Skeleton({view="workspace"}:{view?:"workspace"|"list"|"case"}) {
 }
 function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
-  useEffect(() => { api<User>("/me").then(setUser).catch(() => setUser(null)); }, []);
+  const [authRoute, setAuthRoute] = useState<"guest" | "signin">(location.hash === "#signin" ? "signin" : "guest");
+  const [returnRoute, setReturnRoute] = useState("");
+  useEffect(() => {
+    api<User>("/me").then(setUser).catch(() => setUser(null));
+    const sync = () => setAuthRoute(location.hash === "#signin" ? "signin" : "guest");
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+  function restoreRoute() {
+    history.replaceState(null, "", returnRoute || location.pathname);
+    setReturnRoute("");
+  }
+  function showGuest() {
+    restoreRoute();
+    setAuthRoute("guest");
+  }
+  function openAuth() {
+    const current = location.hash;
+    setReturnRoute(current && current !== "#signin" ? current : "");
+    location.hash = "signin";
+  }
+  function completeAuth(u: User) {
+    restoreRoute();
+    setAuthRoute("guest");
+    setUser(u);
+  }
   if (user === undefined) return <main className="startup-preview"><Skeleton/></main>;
-  if (!user) return <Login logged={setUser}/>;
-  return <Workstation user={user} signOut={() => setUser(null)}/>;
+  if (!user) return authRoute === "signin"
+    ? <Login logged={completeAuth} onGuest={showGuest}/>
+    : <GuestDashboard openAuth={openAuth}/>;
+  return <Workstation user={user} signOut={() => { setAuthRoute("guest"); setUser(null); }}/>;
 }
 
 const destinations = [
@@ -52,9 +80,13 @@ const destinations = [
   { hash: "queue", label: "Review pending", icon: "inspect" }
 ];
 function Workstation({user, signOut}: {user: User; signOut: () => void}) {
-  const [route, setRoute] = useState(location.hash.slice(1));
+  const routeFromHash = () => {
+    const hash = location.hash.slice(1);
+    return hash === "signin" ? "" : hash;
+  };
+  const [route, setRoute] = useState(routeFromHash);
   useEffect(() => {
-    const navigate = () => setRoute(location.hash.slice(1));
+    const navigate = () => setRoute(routeFromHash());
     window.addEventListener("hashchange", navigate);
     return () => window.removeEventListener("hashchange", navigate);
   }, []);
