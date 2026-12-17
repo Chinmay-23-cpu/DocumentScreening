@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction, type PointerEvent } from "react";
+import { ForensicOverlay, ForensicBoxes } from "./ForensicOverlay";
 import { Icon } from "./Icon";
 import type { Evidence } from "./api";
 
@@ -8,6 +9,7 @@ type Point = {x:number; y:number};
 const distance = (a:Point,b:Point) => Math.hypot(a.x-b.x,a.y-b.y);
 
 type StageProps = {
+  doc?:Evidence;
   src:string;
   alt:string;
   label:string;
@@ -15,9 +17,10 @@ type StageProps = {
   setView:Dispatch<SetStateAction<typeof initial>>;
   onReady?:()=>void;
 };
-function DocumentStage({src,alt,label,view,setView,onReady}:StageProps) {
+function DocumentStage({doc,src,alt,label,view,setView,onReady}:StageProps) {
   const [imageState,setImageState] = useState<"loading"|"ready"|"error">("loading");
   const surface = useRef<HTMLDivElement>(null);
+  const orbit=useRef<HTMLDivElement>(null);
   const fingers = useRef(new Map<number,Point>());
   const ready = imageState==="ready";
   useEffect(()=>{
@@ -67,12 +70,14 @@ function DocumentStage({src,alt,label,view,setView,onReady}:StageProps) {
         setView(v=>e.shiftKey?{...v,x:v.x+step[0],y:v.y+step[1]}:{...v,yaw:v.yaw+step[0],pitch:v.pitch-step[1]});
       }}>
       {imageState!=="ready"&&<span role="status">{imageState==="error"?"The preview image could not be loaded.":"Loading document image…"}</span>}
-      <div className="document-orbit" style={{visibility:ready?"visible":"hidden",transform:
+      <div className="forensic-scene"><div ref={orbit} className="document-orbit" style={{visibility:ready?"visible":"hidden",transform:
         `translate(${view.x}px,${view.y}px) scale(${view.zoom}) rotateX(${view.pitch}deg) rotateY(${view.yaw}deg)`}}>
         <img src={src} alt={alt} draggable={false}
           onLoad={()=>{setImageState("ready");onReady?.();}} onError={()=>setImageState("error")}/>
+        {doc&&<ForensicBoxes doc={doc}/>}
         <div className="document-reverse" aria-hidden="true"/>
-      </div>
+      </div></div>
+      {ready&&doc&&<ForensicOverlay doc={doc} view={view} orbit={orbit}/>}
     </div>;
 }
 
@@ -86,7 +91,7 @@ export function DocumentPreview({caseId,doc}:{caseId:string;doc:Evidence}) {
   return <div className="document-viewer">
     <div className={compare?"preview-pair comparing":"preview-pair"}>
       <div>{compare&&<h3>Screened document</h3>}
-        <DocumentStage src={base+"/preview?v="+doc.version} alt={doc.type+" redacted document front"}
+        <DocumentStage doc={doc} src={base+"/preview?v="+doc.version} alt={doc.type+" redacted document front"}
           label="Interactive document preview" view={view} setView={setView} onReady={()=>setReady(true)}/>
       </div>
       {compare&&<div><h3>Original document</h3>

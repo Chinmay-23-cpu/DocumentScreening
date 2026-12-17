@@ -79,6 +79,21 @@ test("real OCR, linked evidence, human correction, reload and redacted report",a
   await expect(sheet).toHaveCSS("transform",initial);
   await page.getByRole("button",{name:"Zoom in"}).click();
   await expect(page.getByLabel("Zoom level")).toHaveText("125%");
+  // At a tilt and enlarged zoom, the projected targets still cover the painted boxes.
+  await stage.focus();
+  await stage.press("ArrowRight");
+  await stage.press("ArrowRight");
+  for (const index of [0,1]) {
+    const box=(await stage.locator(".forensic-box").nth(index).boundingBox())!;
+    const target=stage.locator(".forensic-mark polygon").nth(index);
+    await expect.poll(async()=>{
+      const hit=await target.boundingBox();
+      return hit?Math.max(Math.abs(hit.x-box.x),Math.abs(hit.y-box.y),Math.abs(hit.width-box.width),Math.abs(hit.height-box.height)):Infinity;
+    }).toBeLessThan(3);
+    await target.hover();
+    await expect(stage.locator(".forensic-callout")).toContainText("#"+(index+1));
+    await expect(stage.locator(".forensic-leader")).toBeVisible();
+  }
   const intake=page;
   await sample(intake,"visa-clean");
   await sample(intake,"aadhaar-clean");
@@ -125,7 +140,7 @@ test("real OCR, linked evidence, human correction, reload and redacted report",a
   const popup=page.waitForEvent("popup");
   await page.getByRole("link",{name:"Report"}).click();
   const report=await popup;
-  await expect(report.getByText("Synthetic demo · BIET CSE")).toBeVisible();
+  await expect(report.getByText("Synthetic demo",{exact:true})).toBeVisible();
   await expect(report.getByText("Reviewed the linked synthetic samples and printed fields.",{exact:false})).toBeVisible();
   await report.close();
   await page.getByRole("button",{name:"History",exact:true}).click();
