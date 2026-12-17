@@ -3,7 +3,7 @@ import { ForensicOverlay, ForensicBoxes } from "./ForensicOverlay";
 import { Icon } from "./Icon";
 import type { Evidence } from "./api";
 
-const initial = { pitch: 6, yaw: -10, zoom: 1, x: 0, y: 0 };
+const initial = { pitch: 17, yaw: -24, zoom: 1, x: 0, y: 0 };
 const limit = (zoom: number) => Math.max(0.5, Math.min(4, zoom));
 type Point = {x:number; y:number};
 const distance = (a:Point,b:Point) => Math.hypot(a.x-b.x,a.y-b.y);
@@ -75,6 +75,10 @@ function DocumentStage({doc,src,alt,label,view,setView,onReady}:StageProps) {
         <img src={src} alt={alt} draggable={false}
           onLoad={()=>{setImageState("ready");onReady?.();}} onError={()=>setImageState("error")}/>
         {doc&&<ForensicBoxes doc={doc}/>}
+        <div className="document-edge top" aria-hidden="true"/>
+        <div className="document-edge bottom" aria-hidden="true"/>
+        <div className="document-edge left" aria-hidden="true"/>
+        <div className="document-edge right" aria-hidden="true"/>
         <div className="document-reverse" aria-hidden="true"/>
       </div></div>
       {ready&&doc&&<ForensicOverlay doc={doc} view={view} orbit={orbit}/>}

@@ -215,9 +215,18 @@
 .document-stage {position:relative;height:clamp(240px,48vh,540px);display:grid;place-items:center;overflow:hidden;perspective:1400px;touch-action:none;user-select:none;cursor:grab}
 .document-stage:active {cursor:grabbing}
 .document-stage>span {position:absolute;color:var(--muted)}
-.document-orbit {width:fit-content;max-width:85%;transform-style:preserve-3d;line-height:0;pointer-events:none}
-.document-orbit img {display:block;width:auto;height:auto;max-width:100%;max-height:clamp(185px,39vh,445px);backface-visibility:hidden;transform:translateZ(.7px);border-radius:3px;box-shadow:0 6px 18px #0005}
-.document-reverse {position:absolute;inset:0;transform:rotateY(180deg) translateZ(.7px);backface-visibility:hidden;border-radius:3px;background:#d4d6d4;border:1px solid #adb6bb}
+.document-orbit {--card-depth:clamp(3px,.42vw,6px);--card-front:.7px;width:fit-content;max-width:85%;transform-style:preserve-3d;line-height:0;pointer-events:none}
+.document-orbit img {display:block;width:auto;height:auto;max-width:100%;max-height:clamp(185px,39vh,445px);backface-visibility:hidden;transform:translateZ(var(--card-front));border-radius:3px}
+.document-orbit::after {content:"";position:absolute;inset:0;border-radius:3px;transform:translateZ(.85px);backface-visibility:hidden;box-shadow:inset 1px 1px 1px #fff9,inset -1px -1px 1px #20394060}
+.document-edge {position:absolute}
+.document-edge.top,.document-edge.bottom {left:1px;right:1px;height:var(--card-depth);background:linear-gradient(#eff6f2,#bbc9c5 32%,#819592 75%,#d6e1de)}
+.document-edge.left,.document-edge.right {top:1px;bottom:1px;width:var(--card-depth);background:linear-gradient(90deg,#d6e1de,#8fa29f 38%,#728682 75%,#c5d3d0)}
+.document-edge.top {top:0;transform-origin:top;transform:translateZ(var(--card-front)) rotateX(-90deg)}
+.document-edge.bottom {bottom:0;transform-origin:bottom;transform:translateZ(var(--card-front)) rotateX(90deg)}
+.document-edge.left {left:0;transform-origin:left;transform:translateZ(var(--card-front)) rotateY(90deg)}
+.document-edge.right {right:0;transform-origin:right;transform:translateZ(var(--card-front)) rotateY(-90deg)}
+.document-reverse {position:absolute;inset:0;transform:translateZ(calc(var(--card-front) - var(--card-depth))) rotateY(180deg);backface-visibility:hidden;border-radius:3px;background:linear-gradient(140deg,#e5ece8,#cad4d1 60%,#afbebb);box-shadow:inset 0 0 0 1px #90a39e}
+.document-orbit::before {content:"";position:absolute;inset:2%;border-radius:8px;transform:translate3d(6px,14px,-24px);background:#0003;filter:blur(12px);backface-visibility:hidden}
 .preview-controls {display:flex;justify-content:center;align-items:center;gap:8px;margin:12px 0 8px}
 .preview-controls output {min-width:4ch;font-variant-numeric:tabular-nums}
 .document-viewer p {color:var(--muted);font-size:13px}
