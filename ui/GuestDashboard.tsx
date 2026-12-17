@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Icon } from "./Icon";
 import "./guest.css";
 
@@ -36,10 +37,25 @@ const assurances = [
 ];
 
 export function GuestDashboard({ openAuth }: Props) {
+  const root = useRef<HTMLDivElement>(null);
   const scrollBehavior: ScrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
   const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: scrollBehavior, block: "start" });
 
-  return <div className="guest-site">
+  useEffect(() => {
+    const items = root.current?.querySelectorAll<HTMLElement>(".guest-reveal") ?? [];
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("is-visible");
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: .12 });
+    items.forEach(item => observer.observe(item));
+    return () => observer.disconnect();
+  }, []);
+
+  return <div className="guest-site" ref={root}>
     <header className="guest-nav">
       <div className="guest-logo">
         <span className="guest-logo-mark" aria-hidden="true"><i/><i/><i/></span>
@@ -59,7 +75,6 @@ export function GuestDashboard({ openAuth }: Props) {
     <main>
       <section className="guest-hero">
         <div className="guest-hero-copy">
-          <span className="guest-eyebrow"><span className="guest-pulse" aria-hidden="true"/>Guest dashboard</span>
           <h1>Document screening workspace</h1>
           <p>Explore ForgeCatch before signing in. The workstation combines synthetic document intake, OCR extraction, visual checks and reviewer-controlled dispositions.</p>
           <div className="guest-hero-actions">
@@ -89,6 +104,20 @@ export function GuestDashboard({ openAuth }: Props) {
                 <span>{item.label}</span>
               </div>)}
             </div>
+            <div className="guest-scan-panel">
+              <div className="guest-scan-doc" aria-hidden="true">
+                <span className="guest-scan-head"/>
+                <span className="guest-scan-portrait"/>
+                <span className="guest-scan-lines"><i/><i/><i/></span>
+                <span className="guest-scan-code"/>
+                <span className="guest-scan-line"/>
+              </div>
+              <div className="guest-scan-copy">
+                <strong>Synthetic specimen</strong>
+                <small>OCR extraction preview</small>
+                <span className="guest-scan-status"><i/>Scanning</span>
+              </div>
+            </div>
             <div className="guest-preview-panel">
               <div className="guest-preview-panel-head"><span>Screening pipeline</span><span>4 stages</span></div>
               {steps.map((step, index) => <div className="guest-preview-row" key={step.title}>
@@ -102,14 +131,14 @@ export function GuestDashboard({ openAuth }: Props) {
         </div>
       </section>
 
-      <section className="guest-stats" aria-label="Workspace guarantees">
+      <section className="guest-stats guest-reveal" aria-label="Workspace guarantees">
         {proofs.map(item => <article key={item.title}>
           <strong>{item.title}</strong>
           <span>{item.text}</span>
         </article>)}
       </section>
 
-      <section className="guest-section" id="guest-features" aria-labelledby="guest-features-title">
+      <section className="guest-section guest-reveal" id="guest-features" aria-labelledby="guest-features-title">
         <div className="guest-section-head">
           <span className="guest-eyebrow">Capabilities</span>
           <h2 id="guest-features-title">A focused reviewer workflow</h2>
@@ -124,7 +153,7 @@ export function GuestDashboard({ openAuth }: Props) {
         </div>
       </section>
 
-      <section className="guest-section" id="guest-workflow" aria-labelledby="guest-workflow-title">
+      <section className="guest-section guest-reveal" id="guest-workflow" aria-labelledby="guest-workflow-title">
         <div className="guest-section-head">
           <span className="guest-eyebrow">Workflow</span>
           <h2 id="guest-workflow-title">From synthetic upload to saved review</h2>
@@ -140,7 +169,7 @@ export function GuestDashboard({ openAuth }: Props) {
         </div>
       </section>
 
-      <section className="guest-section" id="guest-security" aria-labelledby="guest-security-title">
+      <section className="guest-section guest-reveal" id="guest-security" aria-labelledby="guest-security-title">
         <div className="guest-security-grid">
           <div>
             <span className="guest-eyebrow">Security</span>
@@ -153,7 +182,7 @@ export function GuestDashboard({ openAuth }: Props) {
         </div>
       </section>
 
-      <section className="guest-cta">
+      <section className="guest-cta guest-reveal">
         <div>
           <span className="guest-eyebrow">Reviewer access</span>
           <h2>Ready to inspect synthetic evidence?</h2>
