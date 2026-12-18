@@ -92,8 +92,8 @@ test("real OCR, linked evidence, human correction, reload and redacted report",a
       return hit?Math.max(Math.abs(hit.x-box.x),Math.abs(hit.y-box.y),Math.abs(hit.width-box.width),Math.abs(hit.height-box.height)):Infinity;
     }).toBeLessThan(3);
     await target.hover();
-    await expect(stage.locator(".forensic-callout")).toContainText("#"+(index+1));
-    await expect(stage.locator(".forensic-leader")).toBeVisible();
+    await expect(stage.locator(".forensic-callout").nth(index)).toContainText("#"+(index+1));
+    await expect(stage.locator(".forensic-leader").nth(index)).toBeVisible();
   }
   const intake=page;
   await sample(intake,"visa-clean");
@@ -302,4 +302,43 @@ test("ForgeCatch login cycles specimen images and responds to hover",async({page
   await expect(page.getByText("Synthetic demo",{exact:true})).toHaveCount(0);
   await expect(page.getByText("Local processing",{exact:true})).toHaveCount(0);
   await page.screenshot({path:testInfo.outputPath("forgecatch-login.png")});
+});
+
+test("detection layers replace the rotated card face",async({page})=>{
+  await sample(page,"passport-portrait");
+  const stage=page.getByRole("group",{name:"Interactive document preview"});
+  await expect(stage.locator("img")).toBeVisible();
+  await page.mouse.move(0,0);
+  for (const arrow of await stage.locator(".forensic-leader").all()) await expect(arrow).toBeVisible();
+  await expect(stage.locator(".forensic-callout")).toHaveCount(2);
+  const idleTransform=await stage.locator(".document-orbit").evaluate(el=>getComputedStyle(el).transform);
+  await expect(stage.locator(".document-orbit")).not.toHaveCSS("transform",idleTransform);
+  await stage.press("ArrowRight");
+  await page.getByRole("button",{name:"Zoom in"}).click();
+  const transform=await stage.locator(".document-orbit").evaluate(el=>getComputedStyle(el).transform);
+  const picker=page.getByRole("complementary",{name:"Detection steps"});
+  const steps=picker.getByRole("button");
+  await expect(steps).toHaveCount(11);
+  await expect(steps.first()).toHaveAccessibleName("Submitted image");
+  await expect(steps.last()).toHaveAttribute("aria-current","step");
+  expect((await picker.boundingBox())!.x).toBeGreaterThan((await stage.boundingBox())!.x);
+  for (const step of await steps.all()) {
+    const label=await step.locator("span").last().innerText();
+    await step.locator(".layer-number").click();
+    await expect(step).toHaveAttribute("aria-current","step");
+    await expect(stage.locator("img")).toBeVisible();
+    await expect(stage.locator(".document-orbit")).toHaveCSS("transform",transform);
+    if (label==="Display threshold image") {
+      const values=await stage.locator("img").evaluate(el=>{
+        const canvas=document.createElement("canvas");
+        canvas.width=el.naturalWidth;
+        canvas.height=el.naturalHeight;
+        const ctx=canvas.getContext("2d")!;
+        ctx.drawImage(el,0,0);
+        const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+        return Array.from(new Set(pixels)).sort((a,b)=>a-b);
+      });
+      expect(values).toEqual([0,255]);
+    }
+  }
 });

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { Group, Object3D, PerspectiveCamera, Vector3, MathUtils } from "three";
 import type { Evidence, Region } from "./api";
 
@@ -40,7 +40,9 @@ export function ForensicBoxes({doc}:{doc:Evidence}) {
 export function ForensicOverlay({doc,view,orbit}:{doc:Evidence;view:View;orbit:React.RefObject<HTMLDivElement|null>}) {
   const notes=useMemo(()=>annotations(doc),[doc]);
   const svg=useRef<SVGSVGElement>(null);
-  const panel=useRef<HTMLDivElement>(null);
+  const panels=useRef<(HTMLDivElement|null)[]>([]);
+  const currentView=useRef(view);
+  useLayoutEffect(()=>{currentView.current=view;},[view]);
   const [active,setActive]=useState<number|null>(null);
   const arrowId=useId().replace(/:/g,"");
   useEffect(()=>{
@@ -57,7 +59,7 @@ export function ForensicOverlay({doc,view,orbit}:{doc:Evidence;view:View;orbit:R
       });
     });
     const marks=Array.from(layer.querySelectorAll<SVGGElement>(".forensic-mark"));
-    const line=layer.querySelector(".forensic-leader");
+    const lines=layer.querySelectorAll(".forensic-leader");
     const camera=new PerspectiveCamera();
     const point=new Vector3();
     camera.position.z=1400;
@@ -69,6 +71,7 @@ export function ForensicOverlay({doc,view,orbit}:{doc:Evidence;view:View;orbit:R
       camera.aspect=width/Math.max(1,height);
       camera.fov=MathUtils.radToDeg(2*Math.atan(height/2800));
       camera.updateProjectionMatrix();
+      const view=currentView.current;
       cardGroup.position.set(view.x,-view.y,0);
       cardGroup.rotation.set(-MathUtils.degToRad(view.pitch),MathUtils.degToRad(view.yaw),0);
       // CSS scale() magnifies the projected plane's x/y axes only.
@@ -88,21 +91,21 @@ export function ForensicOverlay({doc,view,orbit}:{doc:Evidence;view:View;orbit:R
         mark.querySelector("polygon")!.setAttribute("points",points.map(p=>p.join(",")).join(" "));
         const [x,y]=points[i===0?0:2];
         mark.querySelector("g")!.setAttribute("transform",`translate(${x} ${y})`);
-        if (active===i && panel.current && line) {
-          const below=y<height/2;
-          const top=below?height-panel.current.offsetHeight-8:8;
-          const visible=front && x>=0 && x<=width && y>=0 && y<=height;
-          panel.current.style.visibility=visible?"visible":"hidden";
-          panel.current.style.top=top+"px";
-          line.setAttribute("visibility",visible?"visible":"hidden");
-          line.setAttribute("d",`M ${x} ${y} L ${width/2} ${below?top-3:top+panel.current.offsetHeight+3}`);
-        }
+        const panel=panels.current[i];
+        if (!panel) return;
+        const shown=front && x>=0 && x<=width && y>=0 && y<=height;
+        panel.style.visibility=shown?"visible":"hidden";
+        const line=lines[i];
+        line.setAttribute("visibility",shown?"visible":"hidden");
+        const endX=panel.offsetLeft+panel.offsetWidth/2;
+        const endY=i===0?panel.offsetTop+panel.offsetHeight+3:panel.offsetTop-3;
+        line.setAttribute("d",`M ${x} ${y} L ${endX} ${endY+(i===0?12:-12)} V ${endY}`);
       });
       frame=requestAnimationFrame(draw);
     }
     draw();
     return ()=>cancelAnimationFrame(frame);
-  },[view,notes,orbit,active]);
+  },[notes,orbit]);
   return <><svg ref={svg} className="forensic-overlay" aria-label="Document inspection regions">
     <defs><marker id={arrowId} markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6" fill="none" stroke="currentColor"/></marker></defs>
     {notes.map((note,i)=><g key={i} className="forensic-mark" tabIndex={0} role="button" aria-label={`#${i+1} ${note.title}. ${note.detail}`}
@@ -110,7 +113,9 @@ export function ForensicOverlay({doc,view,orbit}:{doc:Evidence;view:View;orbit:R
       onClick={()=>setActive(i)} onKeyDown={e=>{if(e.key==="Escape")setActive(null);if(e.key==="Enter"||e.key===" "){e.preventDefault();setActive(i);}}}>
       <polygon/><g><rect x="-10" y="-8" width="20" height="16" rx="3"/><text textAnchor="middle" y="4">#{i+1}</text></g>
     </g>)}
-    {active!==null&&<path className="forensic-leader" markerEnd={`url(#${arrowId})`}/>}
-  </svg>{active!==null&&<div className="forensic-callout" ref={panel}><strong>#{active+1} {notes[active].title}</strong><span>{notes[active].detail}</span></div>}</>;
+    {notes.map((_,i)=><path key={i} className="forensic-leader" markerEnd={`url(#${arrowId})`}/>)}
+  </svg>{notes.map((note,i)=><div key={i} ref={el=>{panels.current[i]=el;}}
+    className={"forensic-callout "+(i===0?"upper":"lower")}>
+    <strong>#{i+1} {note.title}</strong>{active===i&&<span>{note.detail}</span>}
+  </div>)}</>;
 }
-

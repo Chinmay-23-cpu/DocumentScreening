@@ -286,6 +286,17 @@ def qr_check(rgb,fields):
     return finding("qr.demo",state,message,region=[x,y,w,h],points=18 if state=="fail" else 0,source="Pinned demo QR")
 
 
+def redacted_image(original, inv, inferred):
+    redacted=original.copy()
+    draw=ImageDraw.Draw(redacted)
+    zones=[[435,231,492,41],[53,656,1095,111]]
+    if inferred=="Visa": zones.append([435,273,492,42])
+    for zone in zones:
+        x,y,w,h=_map(zone,inv,original.size)
+        draw.rectangle((x,y,x+w-1,y+h-1),fill=(73,94,98))
+    return redacted
+
+
 def analyze(data, override=None, *, ocr=None, checkpoint=None):
     start=perf_counter()
     if checkpoint:
@@ -338,13 +349,7 @@ def analyze(data, override=None, *, ocr=None, checkpoint=None):
     preview=None
     # Only fingerprint-admitted library content reaches persistence. Suppress identifier profiles and ambiguous classifications.
     if inferred in {"Visa","Passport"} and kind in {"Visa","Passport"} and aligned and "masked_id" not in fields:
-        redacted=original.copy()
-        draw=ImageDraw.Draw(redacted)
-        zones=[[435,231,492,41],[53,656,1095,111]]
-        if inferred=="Visa": zones.append([435,273,492,42])
-        for zone in zones:
-            x,y,w,h=_map(zone,inv,original.size)
-            draw.rectangle((x,y,x+w-1,y+h-1),fill=(73,94,98))
+        redacted=redacted_image(original, inv, inferred)
         buf=BytesIO()
         redacted.save(buf,"PNG")
         preview=buf.getvalue()

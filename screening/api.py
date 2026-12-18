@@ -17,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import imaging, rules, samples, storage
+from . import imaging, layers, rules, samples, storage
 from .contracts import Actor, Case, Correction, Decision, Login, Revision, Sample, SelectSample, Summary
 
 # Stay below the multipart parser's 1 MiB in-memory spool threshold.
@@ -319,6 +319,18 @@ def preview(cid: str,did: str,_user=Depends(actor)):
     if not doc["has_preview"]:
         raise HTTPException(404,"Preview suppressed.")
     return Response(base64.b64decode(doc["_preview"]),media_type="image/png")
+
+
+@app.get("/api/cases/{cid}/documents/{did}/layers/{layer}")
+def detection_layer(cid: str, did: str, layer: layers.Layer, _user=Depends(actor)):
+    doc = document(load(cid), did)
+    if not doc["has_preview"]:
+        raise HTTPException(404, "Preview suppressed.")
+    try:
+        data = layers.render(doc["_sample"], layer)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return Response(data, media_type="image/png")
 
 
 @app.post("/api/cases/{cid}/decisions",response_model=Case)

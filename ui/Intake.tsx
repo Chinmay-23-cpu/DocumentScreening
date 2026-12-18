@@ -130,9 +130,10 @@ export function Intake({c, ensureCase, update, run, busy}: Props) {
 
   if (latest && !adding) return <div className="result-area">
     <section className="result-card" aria-label="Screening result">
-      <DocumentPreview key={latest.id+"-"+latest.version} caseId={c!.id} doc={latest}/>
-      <p className="result-status" role="status">{attempt?.state==="Failed"?attempt.detail:latest.type+" · Screening complete"}</p>
-      <button className="btn" disabled={busy} onClick={()=>{setAdding(true);setProblem("");}}>Add document to case</button>
+      <DocumentPreview key={latest.id+"-"+latest.version} caseId={c!.id} doc={latest}>
+        <p className="result-status" role="status">{attempt?.state==="Failed"?attempt.detail:latest.type+" · Screening complete"}</p>
+        <button className="btn" disabled={busy} onClick={()=>{setAdding(true);setProblem("");}}>Add document to case</button>
+      </DocumentPreview>
     </section>
   </div>;
 

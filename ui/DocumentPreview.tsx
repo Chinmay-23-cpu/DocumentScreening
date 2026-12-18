@@ -1,7 +1,21 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Dispatch, type SetStateAction, type PointerEvent } from "react";
 import { ForensicOverlay, ForensicBoxes } from "./ForensicOverlay";
 import { Icon } from "./Icon";
 import type { Evidence } from "./api";
+
+const layers = [
+  ["original", "Submitted image", "The registered synthetic source image."],
+  ["reference", "Clean reference", "The clean sample for this document layout."],
+  ["aligned", "Aligned and resized image", "The submission aligned to the reference layout."],
+  ["grayscale", "Grayscale image", "Brightness values used in the comparison."],
+  ["edges", "Edge detection", "Bright lines trace intensity edges in the submitted image."],
+  ["difference", "Display difference image", "Darker regions have lower local SSIM against the clean reference."],
+  ["threshold", "Display threshold image", "White marks differences selected by Otsu thresholding. Black marks the remaining pixels."],
+  ["contours", "Difference contours", "Outlines trace the boundaries of white regions in the threshold image."],
+  ["boxes", "Bounding boxes on submission", "Rectangles enclose the detected difference contours."],
+  ["reference-boxes", "Bounding boxes on reference", "The same rectangles shown on the clean reference."],
+  ["preview", "Screened document", "Screened image with inspection regions."],
+] as const;
 
 const initial = { pitch: 17, yaw: -24, zoom: 1, x: 0, y: 0 };
 const limit = (zoom: number) => Math.max(0.5, Math.min(4, zoom));
@@ -85,33 +99,82 @@ function DocumentStage({doc,src,alt,label,view,setView,onReady}:StageProps) {
     </div>;
 }
 
-export function DocumentPreview({caseId,doc}:{caseId:string;doc:Evidence}) {
+export function DocumentPreview({caseId,doc,children}:{caseId:string;doc:Evidence;children:ReactNode}) {
+  const [layerIndex,setLayerIndex] = useState(layers.length - 1);
+  const [layer,title,description] = layers[layerIndex];
   const [compare,setCompare] = useState(false);
   const [view,setView] = useState(initial);
   const [ready,setReady] = useState(false);
   const base = "/api/cases/"+encodeURIComponent(caseId)+"/documents/"+encodeURIComponent(doc.id);
-  if (!doc.has_preview) return <p role="status">A redacted image is unavailable for this document.</p>;
+  const viewer=useRef<HTMLDivElement>(null);
+  const resumeAt=useRef(0);
+  function pauseIdle() { resumeAt.current=performance.now()+3500; }
+  const [idleYaw,setIdleYaw]=useState(0);
+  useEffect(()=>{
+    if (!doc.has_preview) return;
+    const motion=window.matchMedia("(prefers-reduced-motion: reduce)");
+    let elapsed=0, previous=0, frame=0;
+    function tick(now:number) {
+      if (now-previous>=32) {
+        if (motion.matches) setIdleYaw(0);
+        else if (now>=resumeAt.current && previous && !viewer.current?.querySelector(".document-stage:active,.forensic-mark:hover,.forensic-mark:focus")) {
+          elapsed+=Math.min(now-previous,80);
+          setIdleYaw(5*Math.sin(elapsed/2500));
+        }
+        previous=now;
+      }
+      frame=requestAnimationFrame(tick);
+    }
+    frame=requestAnimationFrame(tick);
+    return ()=>cancelAnimationFrame(frame);
+  },[doc.has_preview]);
+  const pose={...view,yaw:view.yaw+idleYaw};
+  if (!doc.has_preview) return <><p role="status">A redacted image is unavailable for this document.</p>{children}</>;
 
-  return <div className="document-viewer">
-    <div className={compare?"preview-pair comparing":"preview-pair"}>
-      <div>{compare&&<h3>Screened document</h3>}
-        <DocumentStage doc={doc} src={base+"/preview?v="+doc.version} alt={doc.type+" redacted document front"}
-          label="Interactive document preview" view={view} setView={setView} onReady={()=>setReady(true)}/>
+  const source = layer==="preview" || layer==="original" ? layer : "layers/"+layer;
+  return <div ref={viewer} className="document-viewer" onPointerMove={pauseIdle} onPointerDown={pauseIdle}
+      onWheel={pauseIdle} onKeyDown={pauseIdle} onFocus={pauseIdle}>
+    <div className="layer-canvas">
+      <p className="layer-description" aria-live="polite">{description}{["difference","threshold","contours","boxes","reference-boxes"].includes(layer)
+        &&" The comparison uses redacted images. Personalization and capture quality can also cause differences."}</p>
+      <div className={compare?"preview-pair comparing":"preview-pair"}>
+        <div>{compare&&<h3>{title}</h3>}
+          <DocumentStage key={source} doc={layer==="preview"?doc:undefined} src={base+"/"+source+"?v="+doc.version}
+            alt={layer==="preview"?doc.type+" redacted document front":doc.type+" "+title}
+            label="Interactive document preview" view={pose} setView={setView} onReady={()=>setReady(true)}/>
+        </div>
+        {compare&&<div><h3>Original document</h3>
+          <DocumentStage src={base+"/original"} alt={doc.type+" original document"}
+            label="Interactive original preview" view={pose} setView={setView}/>
+        </div>}
       </div>
-      {compare&&<div><h3>Original document</h3>
-        <DocumentStage src={base+"/original"} alt={doc.type+" original document"}
-          label="Interactive original preview" view={view} setView={setView}/>
-      </div>}
+      <div className="preview-controls">
+        <button className="iconbtn" disabled={!ready||view.zoom<=.5} aria-label="Zoom out" onClick={()=>setView(v=>({...v,zoom:limit(v.zoom-.25)}))}><Icon n="minus"/></button>
+        <output aria-label="Zoom level">{Math.round(view.zoom*100)}%</output>
+        <button className="iconbtn" disabled={!ready||view.zoom>=4} aria-label="Zoom in" onClick={()=>setView(v=>({...v,zoom:limit(v.zoom+.25)}))}><Icon n="add"/></button>
+        <button className="btn" disabled={!ready} onClick={()=>setView(initial)}><Icon n="rotate" size={15}/>Reset view</button>
+        <button className="btn" aria-pressed={compare} onClick={()=>setCompare(!compare)}>
+          <Icon n="compare" size={15}/>{compare?"Hide original":"Compare with original document"}
+        </button>
+      </div>
+      <p id="preview-help">Drag or use arrow keys to rotate. Scroll or pinch to zoom. Hold Shift and drag to pan.</p>
+      {children}
     </div>
-    <div className="preview-controls">
-      <button className="iconbtn" disabled={!ready||view.zoom<=.5} aria-label="Zoom out" onClick={()=>setView(v=>({...v,zoom:limit(v.zoom-.25)}))}><Icon n="minus"/></button>
-      <output aria-label="Zoom level">{Math.round(view.zoom*100)}%</output>
-      <button className="iconbtn" disabled={!ready||view.zoom>=4} aria-label="Zoom in" onClick={()=>setView(v=>({...v,zoom:limit(v.zoom+.25)}))}><Icon n="add"/></button>
-      <button className="btn" disabled={!ready} onClick={()=>setView(initial)}><Icon n="rotate" size={15}/>Reset view</button>
-      <button className="btn" aria-pressed={compare} onClick={()=>setCompare(!compare)}>
-        <Icon n="compare" size={15}/>{compare?"Hide original":"Compare with original document"}
-      </button>
-    </div>
-    <p id="preview-help">Drag or use arrow keys to rotate. Scroll or pinch to zoom. Hold Shift and drag to pan.</p>
+    <aside className="layer-steps" aria-label="Detection steps">
+      <h3>Detection steps</h3>
+      <ol>
+        {layers.map(([id,name],i)=><li key={id}>
+          <button type="button" aria-current={i===layerIndex?"step":undefined}
+            onClick={()=>{
+              if (i===layerIndex) return;
+              setReady(false);
+              setLayerIndex(i);
+            }}>
+            <span className="layer-number" aria-hidden="true">{i+1}</span>
+            <span>{name}</span>
+          </button>
+        </li>)}
+      </ol>
+    </aside>
   </div>;
 }
