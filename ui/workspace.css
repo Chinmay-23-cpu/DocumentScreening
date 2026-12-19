@@ -205,11 +205,9 @@
 .preview-case i:nth-child(2) {height:clamp(160px,28vh,340px)}
 .preview-case i:last-child {width:62%}
 @media(prefers-reduced-motion:no-preference) {
-  .preview-shapes i {animation:skeleton-pulse 1.4s ease-in-out infinite alternate}
   .verification-card,.upload-card,.document-viewer {animation:processing-enter .3s ease-out}
   .console {transition:grid-template-columns .2s ease-out}
 }
-@keyframes skeleton-pulse {to{opacity:.45}}
 @keyframes processing-enter {from{opacity:.35;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
 .document-viewer {margin-top:16px;width:100%;min-width:0}
 .document-stage {position:relative;height:calc(clamp(240px,48vh,540px) + 88px);display:grid;place-items:center;overflow:hidden;perspective:1400px;touch-action:none;user-select:none;cursor:grab}

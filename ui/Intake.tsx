@@ -1,3 +1,5 @@
+import { useReveal } from "./motion";
+import { t as tr } from "./Preferences";
 import { useRef, useState } from "react";
 import { api, ApiError, type Case, type Sample } from "./api";
 import { DocumentPreview } from "./DocumentPreview";
@@ -113,26 +115,27 @@ export function Intake({c, ensureCase, update, run, busy}: Props) {
       setSamples(items); setSampleId(items[0]?.id ?? "");
     }, "Loading sample library…");
   }
+  const scanPanel=useReveal<HTMLElement>("h2,.scan-readout",pending);
   if (pending) return <div className="intake-stage">
-    <section className="verification-card" aria-labelledby="verification-title">
+    <section ref={scanPanel} className="verification-card" aria-labelledby="verification-title">
       <div className="scan-emblem" aria-hidden="true"><span><Icon n="shield" size={24}/></span></div>
-      <h2 id="verification-title">Analyzing document with AI…</h2>
-      <p>Checking the document image, extracting printed fields, and examining visual tamper indicators.</p>
+      <h2 id="verification-title">{tr("Analyzing document with AI…")}</h2>
+      <p>{tr("Checking the document image, extracting printed fields, and examining visual tamper indicators.")}</p>
       <div className="scan-readout">
-        <div className="scan-caption"><strong>Forensic heuristics scan</strong><span>Running</span></div>
-        <div className="scan-track" role="progressbar" aria-label="Document analysis in progress"><i/></div>
-        <div className="scan-caption"><span><Icon n="activity" size={13}/> Local verification</span><span>In progress</span></div>
+        <div className="scan-caption"><strong>{tr("Forensic heuristics scan")}</strong><span>{tr("Running")}</span></div>
+        <div className="scan-track" role="progressbar" aria-label={tr("Document analysis in progress")}><i/></div>
+        <div className="scan-caption"><span><Icon n="activity" size={13}/> {tr("Local verification")}</span><span>{tr("In progress")}</span></div>
       </div>
-      <button className="detail-toggle" disabled={cancelling} onClick={()=>void cancel()}>{cancelling?"Cancelling…":"Cancel Verification"}</button>
-      {problem&&<p className="inline-error" role="alert">{problem}</p>}
+      <button className="detail-toggle" disabled={cancelling} onClick={()=>void cancel()}>{tr(cancelling?"Cancelling…":"Cancel Verification")}</button>
+      {problem&&<p className="inline-error" role="alert">{tr(problem)}</p>}
     </section>
   </div>;
 
   if (latest && !adding) return <div className="result-area">
-    <section className="result-card" aria-label="Screening result">
+    <section className="result-card" aria-label={tr("Screening result")}>
       <DocumentPreview key={latest.id+"-"+latest.version} caseId={c!.id} doc={latest}>
-        <p className="result-status" role="status">{attempt?.state==="Failed"?attempt.detail:latest.type+" · Screening complete"}</p>
-        <button className="btn" disabled={busy} onClick={()=>{setAdding(true);setProblem("");}}>Add document to case</button>
+        <p className="result-status" role="status">{attempt?.state==="Failed"?attempt.detail:tr(latest.type)+" · "+tr("Screening complete")}</p>
+        <button className="btn" disabled={busy} onClick={()=>{setAdding(true);setProblem("");}}>{tr("Add document to case")}</button>
       </DocumentPreview>
     </section>
   </div>;
@@ -143,18 +146,18 @@ export function Intake({c, ensureCase, update, run, busy}: Props) {
       onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node))setDragging(false);}}
       onDrop={e=>{e.preventDefault();setDragging(false);const file=e.dataTransfer.files[0];if(file)screen({file});}}>
       <div className="upload-emblem"><Icon n="cloudUp" size={32}/></div>
-      <h2 id="upload-title">Upload file</h2>
-      <p>Drag and drop a bundled synthetic identity document here, browse local files, or <button className="sample-link" aria-expanded={!!samples} disabled={busy} onClick={library}>load a sample</button>.</p>
-      <input ref={input} className="sr-only" aria-label="Image file" type="file" tabIndex={-1} disabled={busy} accept="image/png,image/jpeg"
+      <h2 id="upload-title">{tr("Upload file")}</h2>
+      <p>{tr("Drag and drop a bundled synthetic identity document here, browse local files, or")} <button className="sample-link" aria-expanded={!!samples} disabled={busy} onClick={library}>{tr("load a sample")}</button>.</p>
+      <input ref={input} className="sr-only" aria-label={tr("Image file")} type="file" tabIndex={-1} disabled={busy} accept="image/png,image/jpeg"
         onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)screen({file});}}/>
-      <button className="browse-button" disabled={busy} onClick={()=>input.current?.click()}>Browse Secure Files</button>
+      <button className="browse-button" disabled={busy} onClick={()=>input.current?.click()}>{tr("Browse Secure Files")}</button>
       {samples&&<form className="sample-form" onSubmit={e=>{e.preventDefault();const sample=samples.find(s=>s.id===sampleId);if(sample)screen({sample});}}>
-        <label htmlFor="sample-choice">Sample</label>
+        <label htmlFor="sample-choice">{tr("Sample")}</label>
         <select id="sample-choice" value={sampleId} onChange={e=>setSampleId(e.target.value)}>{samples.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select>
-        <button type="submit" className="btn" disabled={!sampleId||busy}>Screen sample</button>
+        <button type="submit" className="btn" disabled={!sampleId||busy}>{tr("Screen sample")}</button>
       </form>}
-      {problem&&<p className="inline-error" role="alert">{problem}</p>}
-      {adding&&<button className="sample-link return-result" onClick={()=>setAdding(false)}>Return to result</button>}
+      {problem&&<p className="inline-error" role="alert">{tr(problem)}</p>}
+      {adding&&<button className="sample-link return-result" onClick={()=>setAdding(false)}>{tr("Return to result")}</button>}
     </section>
   </div>;
 }

@@ -1,3 +1,5 @@
+import { findingText } from "./findingText";
+import { t as tr } from "./Preferences";
 import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { Group, Object3D, PerspectiveCamera, Vector3, MathUtils } from "three";
 import type { Evidence, Region } from "./api";
@@ -106,9 +108,9 @@ export function ForensicOverlay({doc,view,orbit}:{doc:Evidence;view:View;orbit:R
     draw();
     return ()=>cancelAnimationFrame(frame);
   },[notes,orbit]);
-  return <><svg ref={svg} className="forensic-overlay" aria-label="Document inspection regions">
+  return <><svg ref={svg} className="forensic-overlay" aria-label={tr("Document inspection regions")}>
     <defs><marker id={arrowId} markerWidth="5" markerHeight="5" refX="5" refY="2.5" orient="auto"><path d="M0 0 L5 2.5 L0 5 Z" fill="currentColor"/></marker></defs>
-    {notes.map((note,i)=><g key={i} className="forensic-mark" tabIndex={0} role="button" aria-label={`#${i+1} ${note.title}. ${note.detail}`}
+    {notes.map((note,i)=><g key={i} className="forensic-mark" tabIndex={0} role="button" aria-label={`#${i+1} ${tr(note.title)}. ${findingText(note.detail)}`}
       onPointerEnter={()=>setActive(i)} onPointerLeave={()=>setActive(null)} onFocus={()=>setActive(i)} onBlur={()=>setActive(null)}
       onClick={()=>setActive(i)} onKeyDown={e=>{if(e.key==="Escape")setActive(null);if(e.key==="Enter"||e.key===" "){e.preventDefault();setActive(i);}}}>
       <polygon/><g><rect x="-10" y="-8" width="20" height="16" rx="3"/><text textAnchor="middle" y="4">#{i+1}</text></g>
@@ -116,6 +118,6 @@ export function ForensicOverlay({doc,view,orbit}:{doc:Evidence;view:View;orbit:R
     {notes.map((_,i)=><path key={i} className="forensic-leader" markerEnd={`url(#${arrowId})`}/>)}
   </svg>{notes.map((note,i)=><div key={i} ref={el=>{panels.current[i]=el;}}
     className={"forensic-callout "+(i===0?"upper":"lower")}>
-    <strong>#{i+1} {note.title}</strong>{active===i&&<span>{note.detail}</span>}
+    <strong>#{i+1} {tr(note.title)}</strong>{active===i&&<span>{findingText(note.detail)}</span>}
   </div>)}</>;
 }

@@ -1,0 +1,46 @@
+:root {
+  --page:#0a1b29; --surface:#102635; --lift:#193543; --border:#36505d;
+  --text:#e9f3f3; --secondary:#b2c6cc; --quiet:#a4bac3; --mint:#79dfbc;
+  --ui-font:"Workspace Inter","Nirmala UI","Noto Sans Devanagari","Noto Sans Kannada","Segoe UI",sans-serif;
+  color-scheme:dark; background:var(--page); color:var(--text); font-family:var(--ui-font);
+}
+:root[data-theme="light"] {
+  --page:#f1f6f5; --surface:#ffffff; --lift:#e0ece9; --border:#b6cbc6;
+  --text:#162f36; --secondary:#395a60; --quiet:#526971; --mint:#136e56; color-scheme:light;
+}
+body {margin:0;background:var(--page)}
+.guest-site,.login,.console {font-family:var(--ui-font);color-scheme:inherit;color:var(--text);background-color:var(--page)}
+.console {--base:var(--page);--low:var(--surface);--panel:var(--surface);--raised:var(--lift);--line:var(--border);--ink:var(--text);--muted:var(--secondary);--dim:var(--quiet);--accent:var(--mint)}
+.guest-site {--color-1:var(--page);--color-2:var(--border);--color-3:var(--quiet);--color-4:var(--mint);--color-5:var(--secondary);--color-6:var(--secondary);--color-7:var(--mint);--color-8:var(--mint);--color-9:var(--text);--color-10:var(--text);--color-11:var(--text)}
+.guest-preview,.guest-card,.guest-step,.guest-preview-panel,.guest-preview-stats,.guest-scan-panel,.guest-preview-bar {background:var(--surface)}
+.login-cover {background:radial-gradient(ellipse at 28% 88%,color-mix(in srgb,var(--mint) 16%,transparent),transparent 62%),var(--page);color:var(--text)}
+.login-side,.startup-preview {background:var(--surface);color:var(--text)}
+.login .brand,.login-form label,.rail-brand strong {color:var(--text)}
+.login-form details,.login-form>p,.intro p,.login-back,.rail-brand small,.rail-profile small,.rail-nav button svg {color:var(--secondary)}
+.login-icon,.upload-emblem,.profile-avatar,.login-form code,.scan-readout,.preview-shapes,.layer-number {background:var(--lift);color:var(--text);border-color:var(--border)}
+.login-form input,.console :is(input,textarea,select) {background:var(--surface);color:var(--text);border-color:var(--border)}
+.login .btn.primary,.console .btn.primary,.console .browse-button {background:var(--mint);color:var(--page);border-color:var(--mint);border-radius:6px}
+.console .btn:hover,.console .browse-button:hover,.login .btn.primary:hover {filter:brightness(.94)}
+.console .btn:not(.primary):hover,.console .upload-card.dragging {background:var(--lift)}
+.upload-card,.verification-card,.workspace-rail,.rail-profile,.guest-nav {border-color:var(--border)}
+.console .scan-caption:first-child span,.console .layer-steps button[aria-current],.console .layer-steps button:hover {color:var(--mint)}
+.console .layer-steps button[aria-current] .layer-number {background:var(--mint);color:var(--page)}
+.console .scan-track i {background:var(--mint)}
+.preferences,.work-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.work-actions {justify-content:flex-end}
+.preferences {flex:none;gap:2px;flex-wrap:nowrap;padding:3px;border:1px solid var(--border);background:var(--surface);border-radius:9px}
+.preferences .theme-switch,.preferences select {cursor:pointer;background:transparent;color:var(--text);font:inherit;border:0;border-radius:6px;min-height:34px}
+.preferences .theme-switch {width:37px;font-size:22px;line-height:1}
+.preferences .theme-switch:hover,.preferences select:hover {background:var(--lift)}
+.preferences select {padding:2px 4px;max-width:9em;font-size:14px}
+.preferences option {background:var(--surface);color:var(--text)}
+.login-form .preferences {width:max-content;margin:0 0 24px auto}
+.guest-nav .preferences {margin-left:auto}
+:root:not(:lang(en)) :is(h1,h2,h3,.guest-hero-copy h1,.guest-section-head h2,.intro h1) {letter-spacing:normal;line-height:1.35}
+:root:not(:lang(en)) .guest-preview-copy small {white-space:normal}
+@media(max-width:900px){.guest-nav {gap:10px;padding-inline:16px}.guest-links {display:none}}
+@media(max-width:540px){.guest-nav {height:auto;flex-wrap:wrap;padding-block:8px}.guest-auth-actions {margin-left:auto}.work-actions {justify-content:flex-start}}
+@media(prefers-reduced-motion:no-preference) {
+  :is(.guest-site,.login-cover,.login-side,.guest-nav,.console,.workspace-rail,.upload-card,.panel,.preferences,input,select,button) {transition:background-color .2s ease,color .16s ease,border-color .2s ease}
+  .preferences button:active {transform:scale(.94)}
+}

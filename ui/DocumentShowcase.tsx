@@ -1,3 +1,4 @@
+import { t as tr } from "./Preferences";
 import { useRef, useState, type PointerEvent } from "react";
 import "./showcase.css";
 
@@ -25,7 +26,7 @@ export function DocumentShowcase() {
     setManual(false);
     if (tilt.current) tilt.current.style.transform="";
   }
-  return <div className="showcase" aria-label="Document specimens">
+  return <div className="showcase" aria-label={tr("Document specimens")}>
     <div className="showcase-stage" onPointerMove={steer} onPointerEnter={steer}
       onPointerDown={e=>{if(e.pointerType==="touch") e.currentTarget.setPointerCapture(e.pointerId);steer(e);}}
       onPointerLeave={release} onPointerCancel={release} onLostPointerCapture={release}>

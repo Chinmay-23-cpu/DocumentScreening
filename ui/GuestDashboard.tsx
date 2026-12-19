@@ -1,4 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useReveal } from "./motion";
+import { t as tr, Preferences } from "./Preferences";
+import { useEffect } from "react";
 import { Icon } from "./Icon";
 import "./guest.css";
 
@@ -37,7 +39,7 @@ const assurances = [
 ];
 
 export function GuestDashboard({ openAuth }: Props) {
-  const root = useRef<HTMLDivElement>(null);
+  const root = useReveal<HTMLDivElement>(".guest-hero-copy h1,.guest-hero-copy p,.guest-hero-actions",document.documentElement.lang);
   const scrollBehavior: ScrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
   const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: scrollBehavior, block: "start" });
 
@@ -61,47 +63,48 @@ export function GuestDashboard({ openAuth }: Props) {
         <span className="guest-logo-mark" aria-hidden="true"><i/><i/><i/></span>
         <span className="guest-logo-text">ForgeCatch</span>
       </div>
-      <nav className="guest-links" aria-label="Guest sections">
-        <button type="button" onClick={() => scrollTo("guest-features")}>Capabilities</button>
-        <button type="button" onClick={() => scrollTo("guest-workflow")}>Workflow</button>
-        <button type="button" onClick={() => scrollTo("guest-security")}>Security</button>
+      <nav className="guest-links" aria-label={tr("Guest sections")}>
+        <button type="button" onClick={() => scrollTo("guest-features")}>{tr("Capabilities")}</button>
+        <button type="button" onClick={() => scrollTo("guest-workflow")}>{tr("Workflow")}</button>
+        <button type="button" onClick={() => scrollTo("guest-security")}>{tr("Security")}</button>
       </nav>
-      <div className="guest-auth-actions" aria-label="Account actions">
-        <button type="button" className="guest-auth" onClick={openAuth}>Sign up</button>
-        <button type="button" className="guest-auth primary" onClick={openAuth}>Sign in</button>
+      <Preferences/>
+      <div className="guest-auth-actions" aria-label={tr("Account actions")}>
+        <button type="button" className="guest-auth" onClick={openAuth}>{tr("Sign up")}</button>
+        <button type="button" className="guest-auth primary" onClick={openAuth}>{tr("Sign in")}</button>
       </div>
     </header>
 
     <main>
       <section className="guest-hero">
         <div className="guest-hero-copy">
-          <h1>Document screening workspace</h1>
-          <p>Explore ForgeCatch before signing in. The workstation combines synthetic document intake, OCR extraction, visual checks and reviewer-controlled dispositions.</p>
+          <h1>{tr("Document screening workspace")}</h1>
+          <p>{tr("Explore ForgeCatch before signing in. The workstation combines synthetic document intake, OCR extraction, visual checks and reviewer-controlled dispositions.")}</p>
           <div className="guest-hero-actions">
-            <button type="button" className="guest-btn primary" onClick={openAuth}>Continue to sign in</button>
-            <button type="button" className="guest-btn secondary" onClick={() => scrollTo("guest-workflow")}>Explore workflow</button>
+            <button type="button" className="guest-btn primary" onClick={openAuth}>{tr("Continue to sign in")}</button>
+            <button type="button" className="guest-btn secondary" onClick={() => scrollTo("guest-workflow")}>{tr("Explore workflow")}</button>
           </div>
           <div className="guest-hero-meta">
-            <span><Icon n="shield" size={15}/>Local synthetic demo</span>
-            <span><Icon n="lock" size={15}/>Reviewer access required</span>
+            <span><Icon n="shield" size={15}/>{tr("Local synthetic demo")}</span>
+            <span><Icon n="lock" size={15}/>{tr("Reviewer access required")}</span>
           </div>
         </div>
 
-        <div className="guest-preview" aria-label="Workspace preview">
+        <div className="guest-preview" aria-label={tr("Workspace preview")}>
           <div className="guest-preview-bar">
             <span className="guest-window-dots" aria-hidden="true"><i/><i/><i/></span>
             <span className="guest-window-url">forgecatch.local/overview</span>
-            <span className="guest-window-badge">Guest</span>
+            <span className="guest-window-badge">{tr("Guest")}</span>
           </div>
           <div className="guest-preview-body">
             <div className="guest-preview-heading">
-              <div><small>Workspace</small><strong>Overview</strong></div>
-              <span className="guest-chip">Preview</span>
+              <div><small>{tr("Workspace")}</small><strong>{tr("Overview")}</strong></div>
+              <span className="guest-chip">{tr("Preview")}</span>
             </div>
             <div className="guest-preview-stats">
               {highlights.map(item => <div key={item.label}>
-                <strong>{item.value}</strong>
-                <span>{item.label}</span>
+                <strong>{tr(item.value)}</strong>
+                <span>{tr(item.label)}</span>
               </div>)}
             </div>
             <div className="guest-scan-panel">
@@ -113,58 +116,58 @@ export function GuestDashboard({ openAuth }: Props) {
                 <span className="guest-scan-line"/>
               </div>
               <div className="guest-scan-copy">
-                <strong>Synthetic specimen</strong>
-                <small>OCR extraction preview</small>
-                <span className="guest-scan-status"><i/>Scanning</span>
+                <strong>{tr("Synthetic specimen")}</strong>
+                <small>{tr("OCR extraction preview")}</small>
+                <span className="guest-scan-status"><i/>{tr("Scanning")}</span>
               </div>
             </div>
             <div className="guest-preview-panel">
-              <div className="guest-preview-panel-head"><span>Screening pipeline</span><span>4 stages</span></div>
+              <div className="guest-preview-panel-head"><span>{tr("Screening pipeline")}</span><span>{tr("4 stages")}</span></div>
               {steps.map((step, index) => <div className="guest-preview-row" key={step.title}>
                 <span className="guest-preview-index">{String(index + 1).padStart(2, "0")}</span>
                 <span className="guest-preview-icon"><Icon n={step.icon} size={16}/></span>
-                <span className="guest-preview-copy"><strong>{step.title}</strong><small>{step.text}</small></span>
-                <span className="guest-preview-status">{index === steps.length - 1 ? "Awaiting sign in" : "Ready"}</span>
+                <span className="guest-preview-copy"><strong>{tr(step.title)}</strong><small>{tr(step.text)}</small></span>
+                <span className="guest-preview-status">{tr(index === steps.length - 1 ? "Awaiting sign in" : "Ready")}</span>
               </div>)}
             </div>
           </div>
         </div>
       </section>
 
-      <section className="guest-stats guest-reveal" aria-label="Workspace guarantees">
+      <section className="guest-stats guest-reveal" aria-label={tr("Workspace guarantees")}>
         {proofs.map(item => <article key={item.title}>
-          <strong>{item.title}</strong>
-          <span>{item.text}</span>
+          <strong>{tr(item.title)}</strong>
+          <span>{tr(item.text)}</span>
         </article>)}
       </section>
 
       <section className="guest-section guest-reveal" id="guest-features" aria-labelledby="guest-features-title">
         <div className="guest-section-head">
-          <span className="guest-eyebrow">Capabilities</span>
-          <h2 id="guest-features-title">A focused reviewer workflow</h2>
-          <p>ForgeCatch keeps the demo local, synthetic and explainable while giving reviewers a clear path from intake to disposition.</p>
+          <span className="guest-eyebrow">{tr("Capabilities")}</span>
+          <h2 id="guest-features-title">{tr("A focused reviewer workflow")}</h2>
+          <p>{tr("ForgeCatch keeps the demo local, synthetic and explainable while giving reviewers a clear path from intake to disposition.")}</p>
         </div>
         <div className="guest-feature-grid">
           {features.map(item => <article className="guest-card" key={item.title}>
             <span className="guest-card-icon"><Icon n={item.icon} size={20}/></span>
-            <h3>{item.title}</h3>
-            <p>{item.text}</p>
+            <h3>{tr(item.title)}</h3>
+            <p>{tr(item.text)}</p>
           </article>)}
         </div>
       </section>
 
       <section className="guest-section guest-reveal" id="guest-workflow" aria-labelledby="guest-workflow-title">
         <div className="guest-section-head">
-          <span className="guest-eyebrow">Workflow</span>
-          <h2 id="guest-workflow-title">From synthetic upload to saved review</h2>
-          <p>The guest view mirrors the workstation structure without exposing protected case data.</p>
+          <span className="guest-eyebrow">{tr("Workflow")}</span>
+          <h2 id="guest-workflow-title">{tr("From synthetic upload to saved review")}</h2>
+          <p>{tr("The guest view mirrors the workstation structure without exposing protected case data.")}</p>
         </div>
         <div className="guest-step-grid">
           {steps.map((step, index) => <article className="guest-step" key={step.title}>
             <span className="guest-step-number">{String(index + 1).padStart(2, "0")}</span>
             <span className="guest-card-icon"><Icon n={step.icon} size={20}/></span>
-            <h3>{step.title}</h3>
-            <p>{step.text}</p>
+            <h3>{tr(step.title)}</h3>
+            <p>{tr(step.text)}</p>
           </article>)}
         </div>
       </section>
@@ -172,32 +175,32 @@ export function GuestDashboard({ openAuth }: Props) {
       <section className="guest-section guest-reveal" id="guest-security" aria-labelledby="guest-security-title">
         <div className="guest-security-grid">
           <div>
-            <span className="guest-eyebrow">Security</span>
-            <h2 id="guest-security-title">Protected by default</h2>
-            <p>Guest browsing is intentionally read-only. Case creation, evidence, reports and reviewer actions remain behind local authentication.</p>
+            <span className="guest-eyebrow">{tr("Security")}</span>
+            <h2 id="guest-security-title">{tr("Protected by default")}</h2>
+            <p>{tr("Guest browsing is intentionally read-only. Case creation, evidence, reports and reviewer actions remain behind local authentication.")}</p>
           </div>
           <ul className="guest-check-list">
-            {assurances.map(item => <li key={item}><Icon n="check" size={16}/><span>{item}</span></li>)}
+            {assurances.map(item => <li key={item}><Icon n="check" size={16}/><span>{tr(item)}</span></li>)}
           </ul>
         </div>
       </section>
 
       <section className="guest-cta guest-reveal">
         <div>
-          <span className="guest-eyebrow">Reviewer access</span>
-          <h2>Ready to inspect synthetic evidence?</h2>
-          <p>Sign in with the local workstation credentials to open cases, documents and review controls.</p>
+          <span className="guest-eyebrow">{tr("Reviewer access")}</span>
+          <h2>{tr("Ready to inspect synthetic evidence?")}</h2>
+          <p>{tr("Sign in with the local workstation credentials to open cases, documents and review controls.")}</p>
         </div>
         <div className="guest-cta-actions">
-          <button type="button" className="guest-btn secondary" onClick={openAuth}>Sign up</button>
-          <button type="button" className="guest-btn primary" onClick={openAuth}>Sign in</button>
+          <button type="button" className="guest-btn secondary" onClick={openAuth}>{tr("Sign up")}</button>
+          <button type="button" className="guest-btn primary" onClick={openAuth}>{tr("Sign in")}</button>
         </div>
       </section>
     </main>
 
     <footer className="guest-footer">
       <span>ForgeCatch</span>
-      <span>Local synthetic screening · Guest preview</span>
+      <span>{tr("Local synthetic screening · Guest preview")}</span>
     </footer>
   </div>;
 }
