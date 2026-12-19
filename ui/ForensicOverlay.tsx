@@ -99,7 +99,7 @@ export function ForensicOverlay({doc,view,orbit}:{doc:Evidence;view:View;orbit:R
         line.setAttribute("visibility",shown?"visible":"hidden");
         const endX=panel.offsetLeft+panel.offsetWidth/2;
         const endY=i===0?panel.offsetTop+panel.offsetHeight+3:panel.offsetTop-3;
-        line.setAttribute("d",`M ${x} ${y} L ${endX} ${endY+(i===0?12:-12)} V ${endY}`);
+        line.setAttribute("d",`M ${x} ${y} L ${endX} ${endY}`);
       });
       frame=requestAnimationFrame(draw);
     }
@@ -107,7 +107,7 @@ export function ForensicOverlay({doc,view,orbit}:{doc:Evidence;view:View;orbit:R
     return ()=>cancelAnimationFrame(frame);
   },[notes,orbit]);
   return <><svg ref={svg} className="forensic-overlay" aria-label="Document inspection regions">
-    <defs><marker id={arrowId} markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6" fill="none" stroke="currentColor"/></marker></defs>
+    <defs><marker id={arrowId} markerWidth="5" markerHeight="5" refX="5" refY="2.5" orient="auto"><path d="M0 0 L5 2.5 L0 5 Z" fill="currentColor"/></marker></defs>
     {notes.map((note,i)=><g key={i} className="forensic-mark" tabIndex={0} role="button" aria-label={`#${i+1} ${note.title}. ${note.detail}`}
       onPointerEnter={()=>setActive(i)} onPointerLeave={()=>setActive(null)} onFocus={()=>setActive(i)} onBlur={()=>setActive(null)}
       onClick={()=>setActive(i)} onKeyDown={e=>{if(e.key==="Escape")setActive(null);if(e.key==="Enter"||e.key===" "){e.preventDefault();setActive(i);}}}>

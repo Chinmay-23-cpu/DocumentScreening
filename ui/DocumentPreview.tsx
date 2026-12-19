@@ -119,7 +119,7 @@ export function DocumentPreview({caseId,doc,children}:{caseId:string;doc:Evidenc
         if (motion.matches) setIdleYaw(0);
         else if (now>=resumeAt.current && previous && !viewer.current?.querySelector(".document-stage:active,.forensic-mark:hover,.forensic-mark:focus")) {
           elapsed+=Math.min(now-previous,80);
-          setIdleYaw(5*Math.sin(elapsed/2500));
+          setIdleYaw(5*Math.sin(elapsed/2250));
         }
         previous=now;
       }
