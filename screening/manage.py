@@ -1,4 +1,4 @@
-"""PowerShell and Compose entry point for local workstation administration."""
+"""CLI entry point for local workstation administration."""
 import argparse
 
 from . import storage

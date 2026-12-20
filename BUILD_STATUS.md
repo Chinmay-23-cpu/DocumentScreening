@@ -29,8 +29,8 @@ Run from the project root in PowerShell. Browser and API integration tests requi
 ## Decisions and remaining verification limits
 
 - Windows Application Control blocked native Rollup and the tesserocr wheel. The production build uses official WASM Rollup; the tested Windows OCR runtime uses Tesseract WASM and the pinned English asset. Cryptography 46.0.5 provided working local encryption and signature verification. Test-fixture OCR is isolated to a single Python test.
-- Only pixel-registered project-owned images enter the workstation. This enforces synthetic-only upload admission even when file names and metadata change. The evaluation directory and labels are excluded from the Docker build context.
-- Docker Engine, Compose and WSL were unavailable on this host. The multi-stage Dockerfile, local port mapping, native OCR package and offline startup instructions are supplied. A container startup and comparison of native Linux Tesseract outputs remain unverified.
+- Only pixel-registered project-owned images enter the workstation. This enforces synthetic-only upload admission even when file names and metadata change.
+- The workstation runs directly on the host using native Python/Node tooling and local Tesseract or the bundled Tesseract WASM fallback. Comparison of native Linux Tesseract outputs remains unverified against the Windows WASM run.
 - Optional learned tamper models were deferred because the evaluation has only one labelled edit per signal family. The recorded metrics cover a narrow fictional layout family. The screening score and human dispositions are for the synthetic demo only.
 
 See the [startup and cleanup instructions](README.md), [measured benchmark](docs/BENCHMARK.md), [policy](docs/RULE_POLICY.md) and [captured walkthrough](docs/walkthrough/02-visual-evidence.png).

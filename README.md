@@ -2,34 +2,51 @@
 
 ForgeCatch is a BIET CSE academic prototype for ML-assisted OCR and explainable screening. A reviewer opens a case, loads fictional documents, inspects printed fields and supporting evidence, and records a disposition. The app operates on a single local origin. The triage score cannot establish authenticity, identity, citizenship, domicile or admissibility.
 
-## Start with Docker
+## Setup and start locally
 
-With Docker Engine and Compose v2 running, open a terminal in the project folder and run:
+Prerequisites: 64-bit **Python 3.14** and **Node.js 22.12+**.
 
-```powershell
-docker compose up --build -d
+### Quick start
+
+Run the launcher script from the project folder. On the first run, it provisions `.venv`, installs locked Python (`requirements.lock`) and npm (`package-lock.json`) dependencies, downloads and verifies `.local/tessdata/eng.traineddata`, and builds the UI (`dist/`). On every run, it loads `.env` if present, runs database migrations, checks the bundled samples, prints local credentials, and starts the server (`--build` forces a UI rebuild; `HOST` and `PORT` override `127.0.0.1:8000`).
+
+Linux / macOS:
+
+```bash
+./start.sh
 ```
 
-Open [the local workstation](http://127.0.0.1:8000). To display the generated local login credentials, run:
+On Linux desktops, double-clicking `start.sh` (choose **Execute** if prompted; in KDE Dolphin, configure executable scripts under **Settings -> Configure Dolphin -> Confirmations / General** if it opens in a text editor instead) opens a terminal window with credentials and launches `http://127.0.0.1:8000` in your browser.
 
-```powershell
-docker compose exec workstation python -m screening.manage credentials
+Windows (Command Prompt / PowerShell):
+
+```bat
+start.bat
 ```
 
-Sign in as **reviewer** for case work or **admin** for retention administration. The first build needs internet access for dependencies. The image serves the built UI, includes native Tesseract and English language data, and uses a named volume for cases and keys. After provisioning, `docker compose up --no-build -d` works with the cached image. The port mapping binds to loopback.
+### Provision only or run manually
 
-## Start on this Windows workstation
+To provision the environment without starting the server, run `./scripts/setup.sh` (Linux / macOS) or `.\scripts\setup.ps1` (Windows PowerShell). To start the server manually once provisioned:
 
-The existing checkout has a provisioned Python environment, English OCR data and a built UI. Run these commands from the project folder:
+Linux / macOS:
+
+```bash
+.venv/bin/python -m screening.manage credentials
+.venv/bin/python -m uvicorn screening.api:app --host 127.0.0.1 --port 8000 --no-access-log
+```
+
+Windows (PowerShell):
 
 ```powershell
 .\.venv\Scripts\python.exe -m screening.manage credentials
 .\.venv\Scripts\python.exe -m uvicorn screening.api:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-On a **fresh** Windows checkout, install 64-bit Python 3.14 and Node.js 22.12+ first, then run `.\scripts\setup.ps1`. Setup installs the locked Python and npm dependencies, verifies the English data checksum, builds the UI, initializes SQLite and checks the bundled samples. The native path uses Tesseract on PATH or `TESSERACT_CMD`, with a local Tesseract WebAssembly worker as the fallback. The verified Windows run used the WASM engine. Set `TESSDATA_PREFIX` to a local language directory if using a custom installation.
+Open [the local workstation](http://127.0.0.1:8000) and sign in as **reviewer** for case work or **admin** for retention administration. The first setup needs internet access for dependencies and English OCR assets; after provisioning, the workstation runs locally offline on loopback (`127.0.0.1:8000`).
 
-Open [readiness](http://127.0.0.1:8000/ready) to check both SQLite and a live English OCR reading. [Health](http://127.0.0.1:8000/health) checks the service. [OpenAPI JSON](http://127.0.0.1:8000/openapi.json) describes the API. To develop the UI, run the API and `npm.cmd run dev` in separate terminals. Rebuild with `npm.cmd run build` and restart the API to serve the packaged UI.
+The OCR layer uses native `tesseract` on `PATH` or `TESSERACT_CMD` when installed, and falls back to the local Tesseract WebAssembly worker (`scripts/tesseract-worker.cjs`) using `.local/tessdata/eng.traineddata`. Set `TESSDATA_PREFIX` to a local language directory if using a custom installation.
+
+Open [readiness](http://127.0.0.1:8000/ready) to check both SQLite and a live English OCR reading. [Health](http://127.0.0.1:8000/health) checks the service. [OpenAPI JSON](http://127.0.0.1:8000/openapi.json) describes the API. To develop the UI, run the API and `npm run dev` (`npm.cmd run dev` on Windows) in separate terminals. Rebuild with `npm run build` (`npm.cmd run build` on Windows) and restart the API to serve the packaged UI.
 
 ## Reviewer walkthrough
 
@@ -46,10 +63,24 @@ The [captured walkthrough](docs/walkthrough/01-linked-case.png) continues throug
 - The supported layouts have English/Latin printed labels and fictional alignment marks. The processing path aligns and deskews the image, estimates blur, glare, resolution and crop, reads fields using Tesseract and checks supported MRZ layouts. The original pixel frame anchors overlays. Preview masking covers travel-document identifiers and the MRZ. Aadhaar and ambiguously aligned images have suppressed previews.
 - SQLite stores Fernet-authenticated encrypted analysis snapshots and redacted previews. The case index and minimized audit metadata are readable on disk. Review notes should describe synthetic evidence only. Full Aadhaar numbers are transient, raw QR strings stay in the decoder, and original uploads are discarded. The shipped QR signer is intentionally public test material. UIDAI Secure QR verification is unavailable. Both record sources are local and **Simulated**.
 - Each mutation checks the expected case version. Uploads, retries, corrections, human decisions and reports leave audit entries. Evidence revisions commit transactionally. The audit is append-only through the application. An operator with filesystem access can alter the database, replace the keys or recover encrypted records. This is a single-workstation prototype with a shared queue and an eight-hour local browser session.
-- A copied `.env.example` can configure Compose. For native startup set the corresponding PowerShell environment variables before launching. Set `SCREENING_RECORDS=off` to exercise unavailable lookups. `VISA_CHRONOLOGY_CUE=1` enables the optional chronology cue. `SCREENING_DATA` changes the native storage directory, which defaults to `.local`. Keep keys, passwords and the database under the workstation user's filesystem permissions.
-- The default retention period is 30 days from case creation. Expiration runs on startup and via `python -m screening.manage expire` or the admin-only API. There is no telemetry or external verification service. Disconnect the network after provisioning to run the demo offline. A real-data workflow would require separate authority and privacy, safety and operational assessment.
+- `.env.example` lists the optional environment variables (`SCREENING_REVIEWER_PASSWORD`, `SCREENING_ADMIN_PASSWORD`, `SCREENING_RETENTION_DAYS`, `SCREENING_RECORDS`, `VISA_CHRONOLOGY_CUE`). `start.sh` and `start.bat` automatically load `.env` if present; when starting `uvicorn` manually, set them in your shell before launching (for example `set -a; source .env; set +a` in bash/zsh, or `$env:VAR = "value"` in PowerShell). Set `SCREENING_RECORDS=off` to exercise unavailable lookups. `VISA_CHRONOLOGY_CUE=1` enables the optional chronology cue. `SCREENING_DATA` changes the local storage directory, which defaults to `.local`. Keep keys, passwords and the database under the workstation user's filesystem permissions.
+- The default retention period is 30 days from case creation. Expiration runs on startup and via `.venv/bin/python -m screening.manage expire` (`.\.venv\Scripts\python.exe -m screening.manage expire` on Windows) or the admin-only API. There is no telemetry or external verification service. Disconnect the network after provisioning to run the demo offline. A real-data workflow would require separate authority and privacy, safety and operational assessment.
 
 ## Reproduce and verify
+
+Linux / macOS:
+
+```bash
+.venv/bin/python -m screening.manage migrate
+.venv/bin/python -m screening.manage seed
+npm run build
+.venv/bin/python -m pytest -q
+npm run test:e2e
+.venv/bin/python scripts/check_demo_outcomes.py
+.venv/bin/python scripts/benchmark.py
+```
+
+Windows (PowerShell):
 
 ```powershell
 .\.venv\Scripts\python.exe -m screening.manage migrate
@@ -63,10 +94,10 @@ npm.cmd run test:e2e
 
 Playwright starts an isolated local service on port 8031. It uses installed Chrome on Windows or a provisioned Playwright Chromium. Set `PLAYWRIGHT_EXECUTABLE` for another local Chrome path, or run `npx playwright install chromium` during provisioning. Browser tests drive the real OCR pipeline and capture screenshots. The Python suite uses a test-only empty reader for one abstention check.
 
-The sample PNG/JPEG pack is already built. To regenerate the pack and evaluation masks on a development machine, run `.\.venv\Scripts\python.exe scripts/generate_samples.py`. Output is deterministic with the same font files and package versions. Keep the supplied images for reproduction of the recorded run. Runtime packaging excludes the evaluation directory, generator and test signer.
+The sample PNG/JPEG pack is already built. To regenerate the pack and evaluation masks on a development machine, run `.venv/bin/python scripts/generate_samples.py` (`.\.venv\Scripts\python.exe scripts/generate_samples.py` on Windows). Output is deterministic with the same font files and package versions. Keep the supplied images for reproduction of the recorded run. The `evaluation/` directory, `scripts/generate_samples.py`, and test signer are development-only and not used by the runtime server.
 
 See the [rules and scoring policy](docs/RULE_POLICY.md), [benchmark](docs/BENCHMARK.md), [raw measurements](evaluation/results.json) and [build status](BUILD_STATUS.md).
 
 ## Shutdown and cleanup
 
-Press Ctrl+C in the native server terminal. For Compose, `docker compose down` stops the service and preserves cases. To intentionally erase the Compose case store and its keys, run `docker compose down -v`. For native reset, stop the server and use File Explorer to remove the intended case database and credentials under `.local`. Preserve `.local/tessdata` for offline OCR. Removing the storage key permanently loses access to its encrypted cases. Build products, test databases and credentials are excluded from version control.
+Press Ctrl+C in the server terminal to stop the workstation. To reset local cases and credentials, stop the server and remove `cases.sqlite`, `storage.key`, `reviewer.password`, and `admin.password` under `.local` (or your `SCREENING_DATA` directory), while preserving `.local/tessdata` for offline OCR. Removing the storage key permanently loses access to its encrypted cases. Build products, test databases and credentials are excluded from version control.
