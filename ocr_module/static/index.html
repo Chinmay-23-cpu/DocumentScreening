@@ -56,6 +56,40 @@
       margin-bottom: 18px;
       box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
     }
+    .doc-switch {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .doc-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      padding: 10px 12px;
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      background: #fafbfd;
+      color: var(--ink);
+      text-align: left;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .doc-btn small {
+      font-size: 0.78rem;
+      font-weight: 400;
+      color: var(--muted);
+    }
+    .doc-btn[aria-pressed="true"] {
+      border-color: var(--accent);
+      background: #edf3ff;
+      color: var(--accent);
+    }
+    .doc-btn:hover:not([aria-pressed="true"]) {
+      background: #f2f5fa;
+      border-color: #9cb4d8;
+    }
     .upload-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
@@ -249,17 +283,27 @@
 
     <section class="panel">
       <form id="verify-form">
+        <div class="doc-switch" role="group" aria-label="Document type">
+          <button type="button" id="type-aadhaar" class="doc-btn" aria-pressed="true">
+            <span>Aadhaar Card</span>
+            <small>2 images required (front &amp; back)</small>
+          </button>
+          <button type="button" id="type-pan" class="doc-btn" aria-pressed="false">
+            <span>PAN Card</span>
+            <small>1 image only</small>
+          </button>
+        </div>
         <div class="upload-grid">
           <label class="dropzone">
-            <strong>1. Aadhaar Front</strong>
-            <span>Name, DOB, gender, Aadhaar number &amp; photo</span>
-            <input id="front-input" type="file" name="front" accept="image/*" required />
+            <strong id="front-label">1. Aadhaar Front</strong>
+            <span id="front-hint">PNG, JPG, or JPEG · Name, DOB, gender, Aadhaar number &amp; photo</span>
+            <input id="front-input" type="file" name="front" accept=".png,.jpg,.jpeg,image/png,image/jpeg" required />
             <img id="front-preview" class="preview-box" alt="Front preview" />
           </label>
-          <label class="dropzone">
+          <label class="dropzone" id="back-zone">
             <strong>2. Aadhaar Back (QR)</strong>
-            <span>Optional for e-Aadhaar if QR is on front</span>
-            <input id="back-input" type="file" name="back" accept="image/*" />
+            <span>PNG, JPG, or JPEG · Required for Aadhaar (QR code &amp; address)</span>
+            <input id="back-input" type="file" name="back" accept=".png,.jpg,.jpeg,image/png,image/jpeg" required />
             <img id="back-preview" class="preview-box" alt="Back preview" />
           </label>
         </div>
@@ -267,8 +311,8 @@
           Both fields have the same file selected. Upload the back side containing the QR code in slot 2.
         </div>
         <div class="actions">
-          <button id="submit-btn" type="submit">Verify Aadhaar</button>
-          <span id="status-text" class="sub"></span>
+          <button id="submit-btn" type="submit" disabled>Verify Aadhaar</button>
+          <span id="status-text" class="sub">Accepted formats: PNG, JPG, JPEG (max 10 MiB each).</span>
         </div>
       </form>
       <div id="error-box" class="notice bad hidden"></div>
@@ -280,7 +324,7 @@
         <span id="qr-meta" class="badge neutral"></span>
       </div>
 
-      <div class="panel">
+      <div class="panel" id="aadhaar-text-panel">
         <h2 style="margin:0 0 10px;font-size:1.05rem;">Text Fields: OCR vs QR</h2>
         <table>
           <thead>
@@ -309,7 +353,33 @@
         <div id="warnings-box" class="notice warn hidden"></div>
       </div>
 
-      <div class="panel">
+      <div class="panel hidden" id="pan-text-panel">
+        <h2 style="margin:0 0 10px;font-size:1.05rem;">Extracted PAN Fields</h2>
+        <div id="pan-fields-grid" class="extra-grid"></div>
+        <div id="pan-validation-chips" class="chips"></div>
+        <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+          <div class="meta-row">
+            <h2 style="margin:0;font-size:1.05rem;">PAN QR Content: OCR vs QR</h2>
+            <span id="pan-qr-sig-badge" class="badge neutral">—</span>
+          </div>
+          <p class="sub" id="pan-qr-summary" style="margin:0 0 10px;"></p>
+          <table>
+            <thead>
+              <tr>
+                <th>Field</th>
+                <th>OCR Reading</th>
+                <th>QR Decoded</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="pan-qr-body"></tbody>
+          </table>
+          <div id="pan-qr-meta" class="sub" style="font-size:0.82rem;margin-top:8px;"></div>
+        </div>
+        <div id="pan-warnings-box" class="notice warn hidden"></div>
+      </div>
+
+      <div class="panel" id="photo-panel">
         <div class="meta-row">
           <h2 style="margin:0;font-size:1.05rem;">Photo Match: Card vs QR Portrait</h2>
           <span id="photo-badge" class="badge neutral">—</span>
@@ -342,6 +412,16 @@
   </main>
 
   <script>
+    const ALLOWED_EXT = /\.(png|jpe?g)$/i;
+    const ALLOWED_MIME = new Set(["image/png", "image/jpeg"]);
+    const MAX_BYTES = 10 * 1024 * 1024;
+    let docType = "aadhaar";
+
+    const typeAadhaarBtn = document.getElementById("type-aadhaar");
+    const typePanBtn = document.getElementById("type-pan");
+    const frontLabel = document.getElementById("front-label");
+    const frontHint = document.getElementById("front-hint");
+    const backZone = document.getElementById("back-zone");
     const frontInput = document.getElementById("front-input");
     const backInput = document.getElementById("back-input");
     const sameWarn = document.getElementById("same-file-warn");
@@ -350,26 +430,88 @@
     const statusText = document.getElementById("status-text");
     const errorBox = document.getElementById("error-box");
     const results = document.getElementById("results");
+    const aadhaarPanel = document.getElementById("aadhaar-text-panel");
+    const panPanel = document.getElementById("pan-text-panel");
+    const photoPanel = document.getElementById("photo-panel");
 
-    function bindPreview(input, imgId) {
+    function isAllowedImage(file) {
+      const dot = file.name.lastIndexOf(".");
+      if (dot >= 0 && dot < file.name.length - 1) return ALLOWED_EXT.test(file.name);
+      return ALLOWED_MIME.has((file.type || "").toLowerCase());
+    }
+
+    function validateFile(file, label) {
+      if (!isAllowedImage(file)) return `Unsupported file for ${label}. Upload PNG, JPG, or JPEG.`;
+      if (!file.size) return `The ${label} file is empty.`;
+      if (file.size > MAX_BYTES) return `The ${label} file exceeds the 10 MiB limit.`;
+      return "";
+    }
+
+    function updateSubmitState() {
+      const hasFront = Boolean(frontInput.files[0]);
+      const hasBack = Boolean(backInput.files[0]);
+      submitBtn.disabled = docType === "aadhaar" ? !(hasFront && hasBack) : !hasFront;
+      const same = docType === "aadhaar" && hasFront && hasBack
+        && frontInput.files[0].name === backInput.files[0].name
+        && frontInput.files[0].size === backInput.files[0].size;
+      sameWarn.classList.toggle("hidden", !same);
+    }
+
+    function clearPreview(imgId) {
+      const img = document.getElementById(imgId);
+      img.removeAttribute("src");
+      img.style.display = "none";
+    }
+
+    function setDocType(next) {
+      docType = next;
+      const isAadhaar = next === "aadhaar";
+      typeAadhaarBtn.setAttribute("aria-pressed", String(isAadhaar));
+      typePanBtn.setAttribute("aria-pressed", String(!isAadhaar));
+      frontLabel.textContent = isAadhaar ? "1. Aadhaar Front" : "1. PAN Card Image";
+      frontHint.textContent = isAadhaar
+        ? "PNG, JPG, or JPEG · Name, DOB, gender, Aadhaar number & photo"
+        : "PNG, JPG, or JPEG · Only one image is required";
+      backZone.classList.toggle("hidden", !isAadhaar);
+      backInput.required = isAadhaar;
+      if (!isAadhaar) {
+        backInput.value = "";
+        clearPreview("back-preview");
+      }
+      submitBtn.textContent = isAadhaar ? "Verify Aadhaar" : "Extract PAN";
+      errorBox.classList.add("hidden");
+      results.classList.add("hidden");
+      updateSubmitState();
+    }
+
+    typeAadhaarBtn.addEventListener("click", () => setDocType("aadhaar"));
+    typePanBtn.addEventListener("click", () => setDocType("pan"));
+
+    function bindPreview(input, imgId, label) {
       input.addEventListener("change", () => {
-        const img = document.getElementById(imgId);
+        errorBox.classList.add("hidden");
         const file = input.files[0];
         if (file) {
+          const err = validateFile(file, label);
+          if (err) {
+            input.value = "";
+            clearPreview(imgId);
+            errorBox.textContent = err;
+            errorBox.classList.remove("hidden");
+            updateSubmitState();
+            return;
+          }
+          const img = document.getElementById(imgId);
           img.src = URL.createObjectURL(file);
           img.style.display = "block";
         } else {
-          img.removeAttribute("src");
-          img.style.display = "none";
+          clearPreview(imgId);
         }
-        const f = frontInput.files[0];
-        const b = backInput.files[0];
-        const same = f && b && f.name === b.name && f.size === b.size;
-        sameWarn.classList.toggle("hidden", !same);
+        updateSubmitState();
       });
     }
-    bindPreview(frontInput, "front-preview");
-    bindPreview(backInput, "back-preview");
+    bindPreview(frontInput, "front-preview", "front");
+    bindPreview(backInput, "back-preview", "back");
 
     function badgeClass(status) {
       if (status === "MATCH" || status === "FUZZY_MATCH" || status === "ALL_MATCH" || status === "SAME_PERSON_LIKELY") return "ok";
@@ -397,8 +539,167 @@
       return typeof val === "number" ? val.toFixed(3) : "—";
     }
 
+    function renderPan(data) {
+      results.classList.remove("hidden");
+      aadhaarPanel.classList.add("hidden");
+      panPanel.classList.remove("hidden");
+
+      const qr = data.qr || {};
+      const qrOverall = qr.overall || qr.status || "QR_UNAVAILABLE";
+      const banner = document.getElementById("overall-banner");
+      banner.className = "banner " + (
+        qr.signature_verified === false ? "bad" :
+        qrOverall === "ALL_MATCH" ? "ok" :
+        qrOverall === "MISMATCH" ? "bad" :
+        data.doc_type === "PAN" ? "neutral" : "warn"
+      );
+      document.getElementById("overall-label").textContent =
+        "PAN · QR: " + qrOverall;
+      const metaParts = [];
+      if (qr.version) metaParts.push(qr.version);
+      if (qr.status) metaParts.push(qr.status);
+      if (qr.decoder) metaParts.push(qr.variant ? `${qr.decoder} (${qr.variant})` : qr.decoder);
+      document.getElementById("qr-meta").textContent = metaParts.join(" · ") || "Single-image PAN extraction";
+
+      const grid = document.getElementById("pan-fields-grid");
+      grid.innerHTML = "";
+      for (const [k, field] of Object.entries(data.fields || {})) {
+        const card = document.createElement("div");
+        card.className = "extra-item";
+        const label = document.createElement("div");
+        label.textContent = k.replaceAll("_", " ");
+        const val = document.createElement("div");
+        const conf = typeof field.conf === "number" ? ` (${Math.round(field.conf * 100)}%)` : "";
+        val.textContent = field.value != null && field.value !== "" ? `${field.value}${conf}` : (field.reason_code || "—");
+        card.append(label, val);
+        grid.appendChild(card);
+      }
+
+      const chips = document.getElementById("pan-validation-chips");
+      chips.innerHTML = "";
+      for (const [k, v] of Object.entries(data.validation || {})) {
+        if (typeof v !== "boolean") continue;
+        const chip = document.createElement("span");
+        chip.className = "badge " + (v ? "ok" : "bad");
+        chip.textContent = `${k.replaceAll("_", " ")}: ${v ? "PASS" : "FAIL"}`;
+        chips.appendChild(chip);
+      }
+
+      // Render PAN QR content & OCR vs QR comparison.
+      const sigBadge = document.getElementById("pan-qr-sig-badge");
+      if (qr.signature_verified === true) {
+        sigBadge.className = "badge ok";
+        sigBadge.textContent = "SIGNATURE VERIFIED";
+      } else if (qr.signature_verified === false) {
+        sigBadge.className = "badge bad";
+        sigBadge.textContent = "SIGNATURE_INVALID";
+      } else {
+        sigBadge.className = "badge warn";
+        sigBadge.textContent = "SIGNATURE_NOT_CHECKED";
+      }
+      document.getElementById("pan-qr-summary").textContent =
+        qr.summary || (qr.status === "QR_NOT_PRESENT" ? "No QR code detected on card (legacy no-QR layout)." : "No QR summary available.");
+
+      const qrBody = document.getElementById("pan-qr-body");
+      qrBody.innerHTML = "";
+      const qrFields = qr.fields || {};
+      const qrComp = qr.field_comparison || {};
+      const panQrRows = [
+        ["pan", "PAN", "pan_number"],
+        ["name", "Name", "name"],
+        ["parent_name", "Father's / Parent Name", "parent_name"],
+        ["dob_or_doi", "DOB / DOI", "dob"],
+      ];
+      for (const [qrKey, label, ocrKey] of panQrRows) {
+        const comp = qrComp[qrKey] || {};
+        const ocrFallback = ((data.fields || {})[ocrKey] || {}).value ?? ((ocrKey === "parent_name" ? (data.fields || {}).father_name : null) || {}).value;
+        const ocrVal = comp.ocr ?? ocrFallback ?? "—";
+        const qrVal = comp.qr ?? qrFields[qrKey] ?? "—";
+        const st = comp.status || (qrFields[qrKey] ? "QR_ONLY" : "MISSING");
+        const scoreSuffix = typeof comp.score === "number" ? ` (${comp.score}%)` : "";
+
+        const tr = document.createElement("tr");
+        const tdLabel = document.createElement("td");
+        tdLabel.textContent = label;
+        const tdOcr = document.createElement("td");
+        tdOcr.textContent = ocrVal;
+        const tdQr = document.createElement("td");
+        tdQr.textContent = qrVal;
+        const tdStatus = document.createElement("td");
+        const badge = document.createElement("span");
+        badge.className = "badge " + badgeClass(st);
+        badge.textContent = st + scoreSuffix;
+        tdStatus.appendChild(badge);
+        tr.append(tdLabel, tdOcr, tdQr, tdStatus);
+        qrBody.appendChild(tr);
+      }
+
+      const qrMetaParts = [];
+      if (qr.status) qrMetaParts.push(`Status: ${qr.status}`);
+      if (qr.version) qrMetaParts.push(`Version: ${qr.version}`);
+      if (qr.decoder) qrMetaParts.push(`Decoder: ${qr.decoder}${qr.variant ? " / " + qr.variant : ""}`);
+      if (data.photo && Array.isArray(data.photo.qr_photo_size)) {
+        qrMetaParts.push(`QR photo: ${data.photo.qr_photo_size[0]}×${data.photo.qr_photo_size[1]}px`);
+      }
+      document.getElementById("pan-qr-meta").textContent = qrMetaParts.join(" · ");
+
+      const warnBox = document.getElementById("pan-warnings-box");
+      if ((data.warnings || []).length) {
+        warnBox.textContent = "Warnings: " + data.warnings.join(" | ");
+        warnBox.classList.remove("hidden");
+      } else {
+        warnBox.classList.add("hidden");
+      }
+
+      // Show photo panel when QR portrait / face comparison is available for PAN.
+      const fm = (data.photo || {}).face_match || null;
+      if (fm) {
+        photoPanel.classList.remove("hidden");
+        const pStatus = fm.status || "PHOTO_NOT_FOUND";
+        const pBadge = document.getElementById("photo-badge");
+        pBadge.className = "badge " + badgeClass(pStatus);
+        pBadge.textContent = pStatus;
+        setPhoto("card-photo-img", "card-photo-empty", fm.card_photo, "Card face not found");
+        setPhoto("qr-photo-img", "qr-photo-empty", fm.qr_photo, "QR photo unavailable");
+        const bar = document.getElementById("photo-meter-bar");
+        if (typeof fm.combined === "number") {
+          const pct = Math.max(0, Math.min(100, Math.round(fm.combined * 100)));
+          document.getElementById("photo-score-text").textContent =
+            `Combined cosine: ${fmtScore(fm.combined)} · AdaFace: ${fmtScore(fm.score_adaface)} · ArcFace: ${fmtScore(fm.score_arcface)}`;
+          bar.style.width = `${pct}%`;
+          bar.style.background =
+            pStatus === "SAME_PERSON_LIKELY" ? "#1d8a4e" :
+            pStatus === "UNCERTAIN" ? "#c27803" : "#c03232";
+        } else {
+          document.getElementById("photo-score-text").textContent = "Similarity: —";
+          bar.style.width = "0%";
+        }
+        const detailParts = [];
+        if (Array.isArray(fm.qr_photo_size)) {
+          detailParts.push(`QR photo size: ${fm.qr_photo_size[0]}×${fm.qr_photo_size[1]}px`);
+        }
+        if (fm.quality_flags && fm.quality_flags.length) {
+          detailParts.push(`Flags: ${fm.quality_flags.join(", ")}`);
+        }
+        document.getElementById("photo-metrics").textContent = detailParts.join(" · ");
+      } else {
+        photoPanel.classList.add("hidden");
+      }
+
+      const cleanForJson = JSON.parse(JSON.stringify(data));
+      if (cleanForJson.photo && cleanForJson.photo.face_match) {
+        if (cleanForJson.photo.face_match.card_photo) cleanForJson.photo.face_match.card_photo = "<base64 image>";
+        if (cleanForJson.photo.face_match.qr_photo) cleanForJson.photo.face_match.qr_photo = "<base64 image>";
+      }
+      document.getElementById("raw-json").textContent = JSON.stringify(cleanForJson, null, 2);
+    }
+
     function render(data) {
       results.classList.remove("hidden");
+      aadhaarPanel.classList.remove("hidden");
+      photoPanel.classList.remove("hidden");
+      panPanel.classList.add("hidden");
+
       const match = data.match || {};
       const ocr = data.ocr || {};
       const qr = data.qr || {};
@@ -532,28 +833,52 @@
       e.preventDefault();
       errorBox.classList.add("hidden");
       const frontFile = frontInput.files[0];
-      if (!frontFile) return;
+      const backFile = backInput.files[0];
+      if (!frontFile) {
+        errorBox.textContent = docType === "aadhaar"
+          ? "Aadhaar requires two images (front and back)."
+          : "Upload one PAN card image.";
+        errorBox.classList.remove("hidden");
+        return;
+      }
+      if (docType === "aadhaar" && !backFile) {
+        errorBox.textContent = "Aadhaar requires two images. Please upload the back image too.";
+        errorBox.classList.remove("hidden");
+        return;
+      }
 
       const fd = new FormData();
-      fd.append("front", frontFile);
-      if (backInput.files[0]) fd.append("back", backInput.files[0]);
+      let endpoint = "/api/aadhaar/verify";
+      if (docType === "pan") {
+        endpoint = "/api/extract";
+        fd.append("file", frontFile);
+      } else {
+        fd.append("front", frontFile);
+        fd.append("back", backFile);
+      }
 
       submitBtn.disabled = true;
-      statusText.textContent = "Running OCR, QR decode, and photo match…";
+      statusText.textContent = docType === "aadhaar"
+        ? "Running OCR, QR decode, and photo match…"
+        : "Running PAN OCR extraction…";
       try {
-        const res = await fetch("/api/aadhaar/verify", { method: "POST", body: fd });
+        const res = await fetch(endpoint, { method: "POST", body: fd });
         const payload = await res.json();
         if (!res.ok) {
           throw new Error(payload.detail || `Request failed (${res.status})`);
         }
-        render(payload);
+        if (docType === "pan" && payload.doc_type === "AADHAAR") {
+          throw new Error("Detected an Aadhaar card. Select Aadhaar and upload both front and back images.");
+        }
+        if (docType === "pan") renderPan(payload);
+        else render(payload);
         statusText.textContent = "Done.";
       } catch (err) {
         errorBox.textContent = err.message || String(err);
         errorBox.classList.remove("hidden");
         statusText.textContent = "";
       } finally {
-        submitBtn.disabled = false;
+        updateSubmitState();
       }
     });
   </script>

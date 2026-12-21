@@ -269,6 +269,7 @@ def upload(cid: str, verification_id: UUID | None = None, version: int=Form(...)
 def screen_ocr_then_ssim(
     front: UploadFile = File(...),
     back: UploadFile | None = File(None),
+    doc_type: str | None = Form(None),
     _user=Depends(actor),
 ):
     """Run Stage 1 (ocr_module: OCR + QR + face compare) followed by Stage 2 (SSIM)."""
@@ -278,16 +279,19 @@ def screen_ocr_then_ssim(
     back_bytes = None
     back_name = None
     if back is not None:
-        back_bytes = back.file.read(pipeline_bridge.MAX_UPLOAD_BYTES + 1)
-        if len(back_bytes) > pipeline_bridge.MAX_UPLOAD_BYTES:
+        raw_back = back.file.read(pipeline_bridge.MAX_UPLOAD_BYTES + 1)
+        if len(raw_back) > pipeline_bridge.MAX_UPLOAD_BYTES:
             raise HTTPException(413, "Maximum image size is 10 MiB.")
-        back_name = back.filename
+        if raw_back or (back.filename or "").strip():
+            back_bytes = raw_back
+            back_name = back.filename or "back.png"
     try:
         return pipeline_bridge.run_ocr_then_ssim(
             front_bytes,
             front.filename or "front.png",
             back_bytes,
             back_name,
+            doc_type=doc_type,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

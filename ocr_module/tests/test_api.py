@@ -383,6 +383,51 @@ def test_upload_validation_errors(sample_manifest: dict) -> None:
     )
     assert too_big.status_code == 413
 
+    for bad_name in ("doc.webp", "doc.bmp", "doc.tif", "doc.tiff"):
+        with img_path.open("rb") as ff:
+            resp_bad_ext = client.post(
+                "/api/aadhaar/verify", files={"front": (bad_name, ff, "image/png")}
+            )
+        assert resp_bad_ext.status_code == 400
+
+    spoofed = client.post(
+        "/api/aadhaar/verify",
+        files={"front": ("fake.png", b"RIFF\x00\x00\x00\x00WEBPfake", "image/png")},
+    )
+    assert spoofed.status_code == 400
+
+
+def test_extract_accepts_jpg_and_jpeg(tmp_path: Path, sample_manifest: dict) -> None:
+    meta = sample_manifest["pan_clean"]
+    img_path = DATA_DIR / meta["image"]
+    backend = _ManifestOCRBackend(meta["tokens"], img_path)
+    client = TestClient(api_module.create_app(ocr_backend=backend))
+    jpg_path = tmp_path / "pan.JPG"
+    Image.open(img_path).convert("RGB").save(jpg_path, format="JPEG")
+
+    for name in ("pan.jpg", "pan.JPEG"):
+        with jpg_path.open("rb") as fh:
+            resp = client.post("/api/extract", files={"file": (name, fh, "image/jpeg")})
+        assert resp.status_code == 200
+        assert resp.json()["doc_type"] in {"PAN", "UNKNOWN"}
+
+
+def test_bridge_enforces_doc_type_image_counts(tmp_path: Path, capsys) -> None:
+    from ocr_module import bridge
+
+    front = tmp_path / "front.png"
+    back = tmp_path / "back.jpg"
+    Image.new("RGB", (60, 60), (240, 240, 240)).save(front, format="PNG")
+    Image.new("RGB", (60, 60), (240, 240, 240)).save(back, format="JPEG")
+
+    rc1 = bridge.main(["--front", str(front), "--doc-type", "aadhaar"])
+    assert rc1 == 2
+    assert "two images" in json.loads(capsys.readouterr().out.strip())["error"].lower()
+
+    rc2 = bridge.main(["--front", str(front), "--back", str(back), "--doc-type", "pan"])
+    assert rc2 == 2
+    assert "only one image" in json.loads(capsys.readouterr().out.strip())["error"].lower()
+
 
 def test_frontend_index_served() -> None:
     client = TestClient(api_module.create_app())
@@ -391,3 +436,5 @@ def test_frontend_index_served() -> None:
     assert "text/html" in resp.headers["content-type"]
     assert "Aadhaar OCR" in resp.text
     assert "/api/aadhaar/verify" in resp.text
+    assert "/api/extract" in resp.text
+    assert ".png,.jpg,.jpeg" in resp.text

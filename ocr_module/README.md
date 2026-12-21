@@ -83,6 +83,30 @@ Outputs `calibration_out/histograms.png`, `calibration_out/roc_curve.png`, EER, 
 - Tiny/heavily compressed QR portraits may trigger `ALIGNMENT_FALLBACK` and `LOW_QR_QUALITY`, which widens the `UNCERTAIN` band.
 - `DEBUG_QR=1` saves `aligned_card.png`, `degraded_card.png`, `aligned_qr.png`, and `side_by_side.png` to `./debug_out/`; off by default.
 
+## PAN Verification (Enhanced v2 QR + OCR + Face Compare)
+
+The PAN pipeline is isolated in dedicated `pan_*` modules (zero imports from Aadhaar modules):
+
+- `pan_qr_decode.py` — tries plain `zxing-cpp` on the original image first, then detects QR presence in the right third (v2) / left third (v1) via `cv2.QRCodeDetector` and `WeChatQRCode`. Missing QR returns `QR_NOT_PRESENT` (legacy no-QR layout). On failure with a QR present, runs an 8s ladder across `zxing-cpp` → `pyzbar` → `WeChat` over upscale/unsharp/CLAHE/Otsu/adaptive/rotate/border variants. Never logs the raw QR payload (length only).
+- `pan_qr_adapter.py` — the **only** module that invokes the pinned git submodule `third_party/OPANqr` (commit `443820f`, MIT, offline) via subprocess in a fresh temp directory with `--verify`. Maps `FName` → `parent_name`, converts `image.webp` → PNG preserving size/aspect ratio, reruns without `--verify` on `BadSignatureError`, and maps all exceptions to structured statuses. Unsigned v1 QRs currently return `QR_FORMAT_UNSUPPORTED` with warning `QR_V1_UNSIGNED` until a real v1 sample confirms key names.
+- `pan_extractor.py` — OCR field extraction (`pan_number`, `name`, `parent_name`/`father_name`, `dob`/DOI), positional OCR fixes, entity-type validation, and soft 5th-character surname check (including single-letter surnames).
+- `pan_qr_match.py` — exact PAN match, normalized/fuzzy (`rapidfuzz >= 90`) name & parent match, parsed-date equality, mismatch bboxes, and strict wording (`"QR authenticated"` only when `signature_verified is True`).
+- `pan_photo.py` — top-left portrait crop (shared Haar detector, ignoring holograms/ghosts), ink-density signature crop (no OCR), and unchanged `face_compare.compare_faces(card_crop, qr_crop)` with `qr_photo_size` reported.
+- `pan_debug.py` — removable `DEBUG_QR=1` helper (off by default; never prints raw QR strings or image bytes; artifacts under `./debug_out/` only).
+
+```bash
+# Submodule setup (pinned to 443820f)
+git submodule update --init --recursive
+
+# Run PAN tests
+.venv-ocr/bin/pytest ocr_module/tests/pan -v
+
+# Optional debug output (off by default)
+DEBUG_QR=1 .venv-ocr/bin/python -m ocr_module.pipeline path/to/pan.png
+```
+
+Real-card fixtures (never committed) belong in `ocr_module/tests/pan/fixtures/private/` (`sample_v2.txt` and `expected.json`), which is gitignored.
+
 ## Run Tests
 
 Generate synthetic dummy card images (fabricated data only) and run `pytest`:

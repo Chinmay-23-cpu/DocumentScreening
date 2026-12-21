@@ -10,13 +10,13 @@ from typing import Any, Sequence
 import cv2
 import numpy as np
 
+from .pan_debug import mask_pan_for_log
 from .schemas import (
     BBox,
     ExtractedField,
     OCRToken,
     ReasonCode,
     fix_ocr_digits,
-    mask_pan,
     not_found_field,
     parse_dob,
 )
@@ -64,11 +64,13 @@ _PAN_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z0-9]{10})(?![A-Za-z0-9]
 _PAN_CONTEXT_RE = re.compile(r"\b(?:pan|permanent\s+account\s+number|account\s+number)\b", re.I)
 _FATHER_LABEL_RE = re.compile(r"father'?s?\s*name|पिता\s*का\s*नाम", re.I)
 _NAME_LABEL_RE = re.compile(r"\bname\b|नाम", re.I)
+_DOB_LABEL_RE = re.compile(r"date\s+of\s+(?:birth|incorporation)|\bdob\b|\bdoi\b|जन्म\s*तिथि", re.I)
 _DATE_RAW_RE = re.compile(r"(?<!\d)([0-9OolISsB]{2}[/\-][0-9OolISsB]{2}[/\-][0-9OolISsB]{4})(?!\d)")
-_UPPER_NAME_RE = re.compile(r"^[A-Z]+(?: [A-Z]+)*$")
+_UPPER_NAME_RE = re.compile(r"^[A-Z][A-Z.]*(?: [A-Z.]+)*$")
 _STOP_LABEL_RE = re.compile(
     r"\b(?:income\s+tax|department|govt|government|india|permanent|account|"
-    r"number|signature|date\s+of\s+birth|dob|father'?s?\s*name|name)\b",
+    r"number|signature|date\s+of\s+birth|date\s+of\s+incorporation|dob|doi|"
+    r"father'?s?\s*name|name)\b",
     re.I,
 )
 _MULTI_SPACE_RE = re.compile(r"\s+")
@@ -100,13 +102,15 @@ def validate_pan_number(pan: str) -> dict[str, Any]:
 def check_pan_char5_matches_surname(
     pan: str | None, entity_type: str | None, name: str | None
 ) -> bool | None:
-    """For Individual ('P') PANs, verify 5th char matches the surname initial."""
+    """For Individual ('P') PANs, verify 5th char matches the surname initial (soft signal)."""
     if not pan or len(pan) != 10 or entity_type != "P" or not name:
         return None
-    words = [w for w in name.strip().upper().split() if w]
+    words = [w.strip(".") for w in name.strip().upper().split() if w.strip(".")]
     if not words:
         return None
     surname = words[-1]
+    if not surname:
+        return None
     return pan[4] == surname[0]
 
 
@@ -157,7 +161,7 @@ def _extract_pan_number(
                         ),
                         checks,
                     )
-                logger.info("Extracted PAN: %s", mask_pan(fixed))
+                logger.info("Extracted PAN: %s", mask_pan_for_log(fixed))
                 return ExtractedField(value=fixed, conf=tok.conf, bbox=tok.bbox), checks
 
     if invalid_candidate is not None:
@@ -175,8 +179,8 @@ def _extract_pan_number(
 
 
 def _clean_pan_name(raw: str) -> str:
-    """Clean extracted PAN name text without coercing lowercase to uppercase silently."""
-    text = re.sub(r"[^A-Za-z\s]", " ", raw)
+    """Clean extracted PAN name text (letters, spaces, dots) without coercing case."""
+    text = re.sub(r"[^A-Za-z.\s]", " ", raw)
     return _MULTI_SPACE_RE.sub(" ", text).strip()
 
 
@@ -188,11 +192,21 @@ def _find_value_for_label(
 ) -> tuple[ExtractedField, bool | None]:
     """Extract value on the same line after label, or on the nearest line below."""
     label_tok = tokens[label_idx]
-    inline = label_re.sub("", label_tok.text)
-    inline = re.sub(r"^[\s:/\-]+", "", inline).strip()
-    inline_clean = _clean_pan_name(inline)
-    if inline_clean and not _STOP_LABEL_RE.search(inline_clean):
-        return _finalize_name_field(inline_clean, label_tok.conf, label_tok.bbox, min_conf)
+    matches = list(label_re.finditer(label_tok.text))
+    if matches:
+        # Take text strictly AFTER the last label match so noisy OCR of the
+        # Hindi prefix (e.g. "नाम / Name" misread as "I / Name") is never
+        # treated as the cardholder's name.
+        inline = label_tok.text[matches[-1].end() :]
+        inline = re.sub(r"^[\s:/\-]+", "", inline).strip()
+        inline_clean = _clean_pan_name(inline)
+        if (
+            sum(ch.isalpha() for ch in inline_clean) >= 2
+            and not _STOP_LABEL_RE.search(inline_clean)
+        ):
+            return _finalize_name_field(
+                inline_clean, label_tok.conf, label_tok.bbox, min_conf
+            )
 
     label_h = max(1, label_tok.bbox[3] - label_tok.bbox[1])
     candidates: list[tuple[float, OCRToken, str]] = []
@@ -284,7 +298,22 @@ def _extract_names(
 def _extract_dob(
     tokens: Sequence[OCRToken], min_conf: float, today: date | None
 ) -> tuple[ExtractedField, bool]:
-    for tok in tokens:
+    # Prefer tokens carrying a DOB/DOI label (inline or on previous line).
+    ordered: list[OCRToken] = []
+    fallback: list[OCRToken] = []
+    for idx, tok in enumerate(tokens):
+        if not _DATE_RAW_RE.search(tok.text):
+            continue
+        has_label = bool(_DOB_LABEL_RE.search(tok.text)) or (
+            idx > 0 and bool(_DOB_LABEL_RE.search(tokens[idx - 1].text))
+        )
+        if has_label:
+            ordered.append(tok)
+        else:
+            fallback.append(tok)
+    ordered.extend(fallback)
+
+    for tok in ordered:
         match = _DATE_RAW_RE.search(tok.text)
         if not match:
             continue
@@ -424,6 +453,7 @@ def extract_pan(
     fields: dict[str, ExtractedField] = {
         "pan_number": pan_field,
         "name": name_field,
+        "parent_name": father_field,
         "father_name": father_field,
         "dob": dob_field,
         "photo_region": photo_field,
@@ -436,6 +466,7 @@ def extract_pan(
         "pan_char5_matches_name": char5_match,
         "dob_valid": dob_valid,
         "name_format_ok": name_ok,
+        "parent_name_format_ok": father_ok,
         "father_name_format_ok": father_ok,
     }
     return fields, validation, warnings

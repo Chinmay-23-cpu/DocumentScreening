@@ -7,6 +7,8 @@
 #   Debian/Ubuntu: sudo apt install libzbar0
 
 opencv-python-headless==4.10.0.84
+# For PAN WeChatQRCode support (supersedes headless when both are installed):
+opencv-contrib-python==4.10.0.84
 numpy==1.26.4
 pillow==11.0.0
 pydantic==2.9.2
@@ -20,6 +22,13 @@ fastapi==0.115.6
 uvicorn==0.32.1
 python-multipart==0.0.20
 httpx==0.28.1
+
+# OPANqr (third_party/OPANqr, pinned commit 443820f) dependencies:
+loguru==0.7.3
+construct==2.10.70
+click==8.5.1
+bitstring==4.3.1
+ecdsa==0.19.2
 
 # Optional (requires native libzbar; install with --no-deps to keep numpy==1.26.4):
 #   pyaadhaar==2.0.2

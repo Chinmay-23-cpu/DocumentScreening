@@ -157,11 +157,12 @@ def _add_quiet_zone(image: np.ndarray, pad: int = 24) -> np.ndarray:
 
 
 def _crop_qr_candidates(gray: np.ndarray) -> list[np.ndarray]:
-    """Generate likely Aadhaar QR crops (contour squares + right/lower halves)."""
+    """Generate likely Aadhaar QR crops (contour squares + right/left/lower halves)."""
     h, w = gray.shape[:2]
     crops: list[np.ndarray] = [
         gray[int(h * 0.30) :, int(w * 0.45) :],  # typical bottom-right e-Aadhaar QR
         gray[:, int(w * 0.45) :],  # right half (physical Aadhaar back)
+        gray[:, : int(w * 0.55)],  # left half (rotated / flipped Aadhaar back)
         gray[int(h * 0.25) :, :],  # lower area
     ]
 
@@ -203,7 +204,7 @@ def _crop_qr_candidates(gray: np.ndarray) -> list[np.ndarray]:
 
 
 def _preprocess_variants(gray: np.ndarray) -> list[np.ndarray]:
-    """Produce bounded-resolution upscale, sharpen, and threshold variants for QR retry."""
+    """Produce bounded-resolution upscale, CLAHE, sharpen, and threshold variants for QR retry."""
     h, w = gray.shape[:2]
     max_side = max(h, w)
     # Cap variant size to avoid slow multi-megapixel retries on phone photos.
@@ -215,6 +216,9 @@ def _preprocess_variants(gray: np.ndarray) -> list[np.ndarray]:
 
     padded = _add_quiet_zone(base, pad=20)
     variants: list[np.ndarray] = [padded]
+
+    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(padded)
+    variants.append(clahe)
 
     sharp_kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]], dtype=np.float32)
     variants.append(cv2.filter2D(padded, -1, sharp_kernel))
@@ -228,7 +232,7 @@ def _preprocess_variants(gray: np.ndarray) -> list[np.ndarray]:
         padded, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 5
     )
     variants.append(adapt)
-    otsu = cv2.threshold(padded, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+    otsu = cv2.threshold(clahe, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
     variants.append(otsu)
     return variants
 
@@ -248,6 +252,8 @@ def detect_and_decode_qr(image: np.ndarray) -> str | None:
             return decoded
 
     # 2. Cropped candidate regions first (dense back-side QRs decode much better when cropped).
+    sharp_kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]], dtype=np.float32)
+    clahe_op = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
     for crop in _crop_qr_candidates(gray):
         if crop.size == 0 or min(crop.shape[:2]) < 32:
             continue
@@ -255,14 +261,20 @@ def detect_and_decode_qr(image: np.ndarray) -> str | None:
         decoded = _decode_any(padded, detector)
         if decoded:
             return decoded
-        # Enhanced crop retries using fast zxing-cpp + pyzbar first.
-        sharp_kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]], dtype=np.float32)
-        for variant in (
+        # Enhanced crop retries across all available decoders.
+        crop_clahe = clahe_op.apply(padded)
+        crop_variants = [
+            crop_clahe,
             cv2.filter2D(padded, -1, sharp_kernel),
             cv2.adaptiveThreshold(padded, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 5),
-            cv2.threshold(padded, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1],
-        ):
-            decoded = _decode_with_zxing(variant) or _decode_with_pyzbar(variant)
+            cv2.threshold(crop_clahe, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1],
+        ]
+        if max(padded.shape[:2]) < 700:
+            crop_up = cv2.resize(padded, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+            crop_variants.insert(0, crop_up)
+            crop_variants.insert(1, cv2.filter2D(crop_up, -1, sharp_kernel))
+        for variant in crop_variants:
+            decoded = _decode_any(variant, detector)
             if decoded:
                 return decoded
 

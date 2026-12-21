@@ -23,16 +23,44 @@ OCR_VENV_PYTHON = ROOT_DIR / ".venv-ocr" / "bin" / "python"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
-def _decode_bgr(raw: bytes, label: str) -> np.ndarray:
+ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg"}
+ALLOWED_DOC_TYPES = {"aadhaar", "pan"}
+BLUR_LAPLACIAN_THRESHOLD = 45.0
+LAYER_PREVIEW_MAX_SIDE = 720
+
+
+def _sniff_image_format(raw: bytes) -> str | None:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    return None
+
+
+def _mime_for_ext(ext: str) -> str:
+    return "image/png" if ext == ".png" else "image/jpeg"
+
+
+def _decode_bgr(raw: bytes, label: str, filename: str | None = None) -> tuple[np.ndarray, str]:
     if not raw:
         raise ValueError(f"Uploaded '{label}' file is empty.")
     if len(raw) > MAX_UPLOAD_BYTES:
         raise ValueError(f"Uploaded '{label}' file exceeds 10 MiB limit.")
+    suffix = Path(filename or "").suffix.lower()
+    if suffix and suffix not in ALLOWED_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported file type {suffix!r} for '{label}'. Upload PNG, JPG, or JPEG."
+        )
+    sniffed = _sniff_image_format(raw)
+    if sniffed is None:
+        raise ValueError(
+            f"Unsupported or unreadable image format for '{label}'. Upload PNG, JPG, or JPEG."
+        )
     arr = np.frombuffer(raw, dtype=np.uint8)
     image = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if image is None or image.size == 0:
         raise ValueError(f"Unable to decode uploaded '{label}' image.")
-    return image
+    return image, sniffed
 
 
 def _decode_data_url_bgr(data_url: str | None) -> np.ndarray | None:
@@ -52,22 +80,263 @@ def _encode_png_data_url(image: np.ndarray) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
 
+def _resize_for_preview(image: np.ndarray, max_side: int = LAYER_PREVIEW_MAX_SIDE) -> np.ndarray:
+    h, w = image.shape[:2]
+    longest = max(h, w)
+    if longest <= max_side or longest == 0:
+        return image
+    scale = max_side / float(longest)
+    return cv2.resize(
+        image,
+        (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+        interpolation=cv2.INTER_AREA,
+    )
+
+
+def _encode_jpeg_data_url(image: np.ndarray, quality: int = 86) -> str:
+    ok, buf = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        return _encode_png_data_url(image)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def assess_image_clarity(
+    image_bgr: np.ndarray,
+    label: str = "front",
+    threshold: float = BLUR_LAPLACIAN_THRESHOLD,
+) -> dict[str, Any]:
+    """Measure image sharpness via Laplacian variance to flag blurry uploads."""
+    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY) if image_bgr.ndim == 3 else image_bgr
+    # Normalize extreme resolutions so sharpness scores remain comparable.
+    h, w = gray.shape[:2]
+    longest = max(h, w)
+    if longest > 1200:
+        scale = 1200.0 / float(longest)
+        gray = cv2.resize(
+            gray,
+            (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    is_blurry = lap_var < threshold
+    return {
+        "label": label,
+        "laplacian_var": round(lap_var, 2),
+        "threshold": float(threshold),
+        "is_blurry": bool(is_blurry),
+        "status": "BLURRY" if is_blurry else "SHARP",
+        "message": (
+            f"The {label} photo appears blurry (sharpness {lap_var:.1f}, minimum {threshold:.0f}). "
+            "Please upload another clear, well-focused photo."
+            if is_blurry
+            else f"The {label} photo is clear (sharpness {lap_var:.1f})."
+        ),
+    }
+
+
+def _build_blur_summary(
+    front_bgr: np.ndarray,
+    back_bgr: np.ndarray | None,
+) -> dict[str, Any]:
+    checks = [assess_image_clarity(front_bgr, "front")]
+    if back_bgr is not None:
+        checks.append(assess_image_clarity(back_bgr, "back"))
+    blurry = [c for c in checks if c["is_blurry"]]
+    if blurry:
+        labels = " and ".join(c["label"] for c in blurry)
+        message = (
+            f"The uploaded {labels} photo is too blurry for reliable OCR verification. "
+            "Please upload another clear, well-focused photo."
+        )
+    else:
+        message = "All uploaded photos passed the clarity check."
+    return {
+        "is_blurry": bool(blurry),
+        "prompt_reupload": bool(blurry),
+        "threshold": float(BLUR_LAPLACIAN_THRESHOLD),
+        "images": checks,
+        "message": message,
+    }
+
+
+def build_processing_layers(
+    front_bgr: np.ndarray,
+    back_bgr: np.ndarray | None = None,
+    *,
+    ocr_result: dict[str, Any] | None = None,
+    ssim_result: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """Build ordered, inspectable processing layer previews for the right-hand inspector."""
+    result: list[dict[str, str]] = []
+
+    front_prev = _resize_for_preview(front_bgr)
+    result.append(
+        {
+            "id": "original_front",
+            "stage": "ocr",
+            "label": "Original Front",
+            "description": "The submitted front-side document image before any preprocessing.",
+            "src": _encode_jpeg_data_url(front_prev),
+        }
+    )
+
+    if back_bgr is not None:
+        back_prev = _resize_for_preview(back_bgr)
+        result.append(
+            {
+                "id": "original_back",
+                "stage": "ocr",
+                "label": "Original Back",
+                "description": "The submitted back-side image used for QR code decoding and address OCR.",
+                "src": _encode_jpeg_data_url(back_prev),
+            }
+        )
+
+    gray = cv2.cvtColor(front_prev, cv2.COLOR_BGR2GRAY)
+
+    # Sharpness / Blur heatmap from absolute Laplacian response.
+    lap = np.abs(cv2.Laplacian(gray, cv2.CV_64F))
+    lap_norm = np.clip(lap * (255.0 / max(1.0, float(np.percentile(lap, 98)))), 0, 255).astype(np.uint8)
+    blur_heat = cv2.applyColorMap(lap_norm, cv2.COLORMAP_INFERNO)
+    result.append(
+        {
+            "id": "blur_map",
+            "stage": "ocr",
+            "label": "Sharpness / Blur Map",
+            "description": "Laplacian edge-energy map. Bright/warm strokes indicate sharp focus; dark/flat regions indicate blur.",
+            "src": _encode_jpeg_data_url(blur_heat, quality=84),
+        }
+    )
+
+    result.append(
+        {
+            "id": "grayscale",
+            "stage": "ocr",
+            "label": "Grayscale",
+            "description": "Single-channel luminance image used as the baseline input for OCR preprocessing.",
+            "src": _encode_png_data_url(gray),
+        }
+    )
+
+    denoised = cv2.fastNlMeansDenoising(gray, None, h=7.0, templateWindowSize=7, searchWindowSize=21)
+    result.append(
+        {
+            "id": "denoised",
+            "stage": "ocr",
+            "label": "Denoised",
+            "description": "Non-local means denoising preserving thin printed character strokes.",
+            "src": _encode_png_data_url(denoised),
+        }
+    )
+
+    thresh = cv2.adaptiveThreshold(
+        denoised, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 11
+    )
+    result.append(
+        {
+            "id": "threshold",
+            "stage": "ocr",
+            "label": "Adaptive Threshold",
+            "description": "High-contrast binary text separation highlighting foreground ink against card background.",
+            "src": _encode_png_data_url(thresh),
+        }
+    )
+
+    edges = cv2.Canny(denoised, 60, 160)
+    result.append(
+        {
+            "id": "edges",
+            "stage": "ocr",
+            "label": "Edge Detection",
+            "description": "Canny edge contours tracing card boundaries, text lines, and photo regions.",
+            "src": _encode_png_data_url(edges),
+        }
+    )
+
+    photo_match = (ocr_result or {}).get("photo_match") or {}
+    if photo_match.get("card_photo"):
+        result.append(
+            {
+                "id": "card_photo",
+                "stage": "ocr",
+                "label": "Card Portrait",
+                "description": "Face portrait cropped from the printed identity card for QR comparison.",
+                "src": str(photo_match["card_photo"]),
+            }
+        )
+    if photo_match.get("qr_photo"):
+        result.append(
+            {
+                "id": "qr_photo",
+                "stage": "ocr",
+                "label": "QR Portrait",
+                "description": "Embedded portrait extracted from the Aadhaar Secure QR payload.",
+                "src": str(photo_match["qr_photo"]),
+            }
+        )
+
+    if ssim_result:
+        if ssim_result.get("reference_preview"):
+            result.append(
+                {
+                    "id": "ssim_reference",
+                    "stage": "ssim",
+                    "label": "SSIM Clean Reference",
+                    "description": "Clean layout reference used by Stage 2 SSIM.",
+                    "src": str(ssim_result["reference_preview"]),
+                }
+            )
+        if ssim_result.get("diff_preview"):
+            result.append(
+                {
+                    "id": "ssim_diff",
+                    "stage": "ssim",
+                    "label": "SSIM Difference Map",
+                    "description": "Stage 2 SSIM similarity map (white = matching, dark = difference).",
+                    "src": str(ssim_result["diff_preview"]),
+                }
+            )
+        if ssim_result.get("boxes_preview"):
+            result.append(
+                {
+                    "id": "ssim_boxes",
+                    "stage": "ssim",
+                    "label": "SSIM Diff Boxes",
+                    "description": "Stage 2 detected difference bounding boxes overlaid on the card.",
+                    "src": str(ssim_result["boxes_preview"]),
+                }
+            )
+
+    return result
+
+
 def _call_ocr_http(
     front_bytes: bytes,
     front_name: str,
     back_bytes: bytes | None,
     back_name: str | None,
+    doc_type: str | None = None,
 ) -> dict[str, Any] | None:
     """Forward to the warm local ocr_module HTTP service if reachable."""
     base_url = os.getenv("OCR_MODULE_URL", "http://127.0.0.1:8001").rstrip("/")
+    f_ext = _sniff_image_format(front_bytes) or ".png"
+    f_label = front_name or f"front{f_ext}"
+    f_mime = _mime_for_ext(f_ext)
     files: dict[str, Any] = {
-        "front": (front_name or "front.png", front_bytes, "application/octet-stream")
+        "front": (f_label, front_bytes, f_mime)
     }
     if back_bytes is not None:
-        files["back"] = (back_name or "back.png", back_bytes, "application/octet-stream")
+        b_ext = _sniff_image_format(back_bytes) or ".png"
+        b_label = back_name or f"back{b_ext}"
+        files["back"] = (b_label, back_bytes, _mime_for_ext(b_ext))
     try:
         with httpx.Client(timeout=60.0, trust_env=False) as client:
-            if back_bytes is not None:
+            if doc_type == "pan":
+                resp = client.post(
+                    f"{base_url}/api/extract",
+                    files={"file": (f_label, front_bytes, f_mime)},
+                )
+            elif doc_type == "aadhaar" or back_bytes is not None:
                 resp = client.post(f"{base_url}/api/aadhaar/verify", files=files)
             else:
                 # Prefer /api/aadhaar/verify if it classifies as Aadhaar; otherwise /api/extract.
@@ -75,15 +344,26 @@ def _call_ocr_http(
                 if resp.status_code == 422:
                     resp = client.post(
                         f"{base_url}/api/extract",
-                        files={"file": (front_name or "file.png", front_bytes, "application/octet-stream")},
+                        files={"file": (f_label, front_bytes, f_mime)},
                     )
             if resp.status_code >= 400:
                 raise ValueError(resp.json().get("detail", f"OCR service returned {resp.status_code}."))
             payload = resp.json()
-            payload.setdefault("doc_type", "AADHAAR" if "match" in payload else "UNKNOWN")
+            if doc_type == "aadhaar":
+                payload.setdefault("doc_type", "AADHAAR")
+            else:
+                payload.setdefault("doc_type", "AADHAAR" if "match" in payload else "UNKNOWN")
             return payload
     except httpx.RequestError:
         return None
+
+
+def _parse_last_json_line(stdout: str) -> dict[str, Any] | None:
+    for line in reversed(stdout.splitlines()):
+        stripped = line.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            return json.loads(stripped)
+    return None
 
 
 def _call_ocr_subprocess(
@@ -91,22 +371,25 @@ def _call_ocr_subprocess(
     front_name: str,
     back_bytes: bytes | None,
     back_name: str | None,
+    doc_type: str | None = None,
 ) -> dict[str, Any]:
     """Fallback executing ocr_module.bridge inside .venv-ocr when port 8001 is down."""
     if not OCR_VENV_PYTHON.is_file():
         raise RuntimeError(
             "OCR module unavailable: neither OCR_MODULE_URL (port 8001) nor .venv-ocr/bin/python is ready."
         )
-    f_ext = Path(front_name or "front.png").suffix.lower() or ".png"
-    b_ext = Path(back_name or "back.png").suffix.lower() or ".png"
+    f_ext = _sniff_image_format(front_bytes) or ".png"
+    b_ext = _sniff_image_format(back_bytes) if back_bytes is not None else ".png"
     with tempfile.TemporaryDirectory(prefix="forgecatch_ocr_") as tmp:
         front_path = Path(tmp) / f"front{f_ext}"
         front_path.write_bytes(front_bytes)
         cmd = [str(OCR_VENV_PYTHON), "-m", "ocr_module.bridge", "--front", str(front_path)]
         if back_bytes is not None:
-            back_path = Path(tmp) / f"back{b_ext}"
+            back_path = Path(tmp) / f"back{b_ext or '.png'}"
             back_path.write_bytes(back_bytes)
             cmd.extend(["--back", str(back_path)])
+        if doc_type is not None:
+            cmd.extend(["--doc-type", doc_type])
         proc = subprocess.run(
             cmd,
             cwd=str(ROOT_DIR),
@@ -115,13 +398,13 @@ def _call_ocr_subprocess(
             timeout=120,
             check=False,
         )
+    payload = _parse_last_json_line(proc.stdout)
+    if proc.returncode == 2 and payload and "error" in payload:
+        raise ValueError(str(payload["error"]))
     if proc.returncode != 0:
         raise RuntimeError(f"OCR bridge failed (exit {proc.returncode}): {proc.stderr[-300:].strip()}")
-    # Parse the last JSON line emitted by bridge.py (libraries may print warnings earlier).
-    for line in reversed(proc.stdout.splitlines()):
-        stripped = line.strip()
-        if stripped.startswith("{") and stripped.endswith("}"):
-            return json.loads(stripped)
+    if payload is not None:
+        return payload
     raise RuntimeError("OCR bridge returned no JSON output.")
 
 
@@ -130,12 +413,16 @@ def run_ocr_stage(
     front_name: str,
     back_bytes: bytes | None,
     back_name: str | None,
+    doc_type: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Execute Stage 1 OCR via warm HTTP service, falling back to .venv-ocr subprocess."""
-    http_result = _call_ocr_http(front_bytes, front_name, back_bytes, back_name)
+    http_result = _call_ocr_http(front_bytes, front_name, back_bytes, back_name, doc_type=doc_type)
     if http_result is not None:
         return http_result, "ocr_module_service"
-    return _call_ocr_subprocess(front_bytes, front_name, back_bytes, back_name), "ocr_module_subprocess"
+    return (
+        _call_ocr_subprocess(front_bytes, front_name, back_bytes, back_name, doc_type=doc_type),
+        "ocr_module_subprocess",
+    )
 
 
 def _compute_reference_ssim(subject_bgr: np.ndarray, ref_bgr: np.ndarray) -> dict[str, Any]:
@@ -247,15 +534,37 @@ def run_ocr_then_ssim(
     front_name: str,
     back_bytes: bytes | None = None,
     back_name: str | None = None,
+    doc_type: str | None = None,
 ) -> dict[str, Any]:
     """Run Stage 1 (OCR + QR + face compare) strictly before Stage 2 (SSIM)."""
-    front_bgr = _decode_bgr(front_bytes, "front")
+    normalized_type = doc_type.strip().lower() if doc_type and doc_type.strip() else None
+    if normalized_type is not None and normalized_type not in ALLOWED_DOC_TYPES:
+        raise ValueError("Invalid document type. Choose 'aadhaar' or 'pan'.")
+    if normalized_type == "aadhaar" and back_bytes is None:
+        raise ValueError("Aadhaar screening requires two images (front and back).")
+    if normalized_type == "pan" and back_bytes is not None:
+        raise ValueError("PAN screening requires only one image.")
+
+    front_bgr, _ = _decode_bgr(front_bytes, "front", front_name)
+    back_bgr = None
     if back_bytes is not None:
-        _decode_bgr(back_bytes, "back")
+        back_bgr, _ = _decode_bgr(back_bytes, "back", back_name)
+
+    blur_summary = _build_blur_summary(front_bgr, back_bgr)
 
     t0 = time.perf_counter()
-    ocr_result, source = run_ocr_stage(front_bytes, front_name, back_bytes, back_name)
+    if normalized_type is None:
+        ocr_result, source = run_ocr_stage(front_bytes, front_name, back_bytes, back_name)
+    else:
+        ocr_result, source = run_ocr_stage(
+            front_bytes, front_name, back_bytes, back_name, doc_type=normalized_type
+        )
     ocr_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    if normalized_type == "pan" and str(ocr_result.get("doc_type") or "").upper() == "AADHAAR":
+        raise ValueError(
+            "Detected an Aadhaar card. Select Aadhaar and upload both front and back images."
+        )
 
     t1 = time.perf_counter()
     ssim_result = run_ssim_stage(front_bytes, front_bgr, ocr_result)
@@ -264,12 +573,21 @@ def run_ocr_then_ssim(
     stage_1 = dict(ocr_result)
     stage_1["source"] = source
     stage_1["duration_ms"] = ocr_ms
+    stage_1["blur_check"] = blur_summary
     stage_2 = dict(ssim_result)
     stage_2["duration_ms"] = ssim_ms
+
+    processing_layers = build_processing_layers(
+        front_bgr,
+        back_bgr,
+        ocr_result=ocr_result,
+        ssim_result=ssim_result,
+    )
 
     return {
         "pipeline": ["ocr", "ssim"],
         "doc_type": ocr_result.get("doc_type", "UNKNOWN"),
         "stage_1_ocr": stage_1,
         "stage_2_ssim": stage_2,
+        "layers": processing_layers,
     }

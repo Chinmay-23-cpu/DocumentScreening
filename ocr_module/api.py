@@ -33,7 +33,7 @@ _STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB per uploaded image
-ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg"}
 _SAFE_QR_KEYS = ("name", "dob", "gender", "last4")
 _AADHAAR_FRONT_PRIORITY = (
     "aadhaar_number",
@@ -45,6 +45,15 @@ _AADHAAR_FRONT_PRIORITY = (
 )
 _AADHAAR_BACK_PRIORITY = ("address",)
 _ALL_AADHAAR_FIELDS = _AADHAAR_FRONT_PRIORITY + _AADHAAR_BACK_PRIORITY
+
+
+def _sniff_image_format(raw: bytes) -> str | None:
+    """Detect PNG or JPEG from magic bytes so renamed non-PNG/JPEG files are rejected."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    return None
 
 
 def _detect_available_backends() -> dict[str, Any]:
@@ -71,7 +80,7 @@ def _detect_available_backends() -> dict[str, Any]:
 def _decode_uploaded_image(
     raw: bytes, filename: str | None, *, label: str = "file"
 ) -> tuple[np.ndarray, str]:
-    """Validate upload size, extension (if provided), and image decodability."""
+    """Validate upload size, PNG/JPG/JPEG type, magic bytes, and image decodability."""
     if not raw:
         raise HTTPException(status_code=400, detail=f"Uploaded '{label}' file is empty.")
     if len(raw) > MAX_UPLOAD_BYTES:
@@ -89,11 +98,18 @@ def _decode_uploaded_image(
             status_code=400,
             detail=(
                 f"Unsupported file type {suffix!r} for '{label}'. "
-                "Upload PNG, JPEG, WEBP, BMP, or TIFF."
+                "Upload PNG, JPG, or JPEG."
             ),
         )
-    if not suffix:
-        suffix = ".png"
+    sniffed = _sniff_image_format(raw)
+    if sniffed is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Unsupported or unreadable image format for '{label}'. "
+                "Upload PNG, JPG, or JPEG."
+            ),
+        )
 
     buf = np.frombuffer(raw, dtype=np.uint8)
     image = cv2.imdecode(buf, cv2.IMREAD_COLOR)
@@ -101,7 +117,7 @@ def _decode_uploaded_image(
         raise HTTPException(
             status_code=400, detail=f"Unable to decode uploaded '{label}' image."
         )
-    return image, suffix
+    return image, sniffed
 
 
 def _find_qr_across_images(

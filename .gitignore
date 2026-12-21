@@ -8,3 +8,6 @@ __pycache__/
 test-results/
 playwright-report/
 *.pyc
+ocr_module/tests/pan/fixtures/private/
+debug_out/
+
