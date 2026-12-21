@@ -1,0 +1,49 @@
+{
+  "models": {
+    "adaface": {
+      "enabled": true,
+      "weight": 0.6,
+      "architecture": "ir_101",
+      "onnx_path": "models/adaface_ir101.onnx",
+      "checkpoint_path": "models/adaface_ir101_webface12m.ckpt",
+      "note": "Official weights: mk-minchul/AdaFace (adaface_ir101_webface12m.ckpt) or HuggingFace minchul/cvlface_adaface_ir101_webface12m"
+    },
+    "arcface": {
+      "enabled": true,
+      "weight": 0.4,
+      "pack": "buffalo_l",
+      "model_root": "~/.insightface",
+      "det_size": [640, 640],
+      "det_thresh": 0.5,
+      "qr_low_det_thresh": 0.15
+    }
+  },
+  "thresholds": {
+    "T_high": 0.45,
+    "T_low": 0.25,
+    "uncertain_margin_low_quality": 0.1
+  },
+  "quality": {
+    "min_qr_face_px": 28,
+    "min_qr_blur_var": 30.0,
+    "min_qr_det_conf": 0.5
+  },
+  "domain_matching": {
+    "qr_upscale_target_min_side": 160,
+    "qr_upscale_max_factor": 4.0,
+    "degrade_jpeg_quality": 65
+  },
+  "restoration": {
+    "enabled": false,
+    "method": "gfpgan",
+    "model_path": "models/GFPGANv1.4.pth"
+  },
+  "calibration": {
+    "calibrated": false,
+    "num_genuine": 0,
+    "num_impostor": 0,
+    "eer": null,
+    "target_far": 0.01,
+    "target_frr": 0.01
+  }
+}

@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Aadhaar OCR & QR Verification</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --ink: #16202a;
+      --muted: #5a6877;
+      --border: #d9e0e8;
+      --accent: #1d5bd6;
+      --accent-hover: #1749ad;
+      --ok-bg: #e8f7ee;
+      --ok-ink: #146c38;
+      --warn-bg: #fff5e0;
+      --warn-ink: #8a5300;
+      --bad-bg: #fdecec;
+      --bad-ink: #a12020;
+      --neutral-bg: #edf1f5;
+      --neutral-ink: #3c4856;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.45;
+    }
+    main {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 28px 18px 56px;
+    }
+    header {
+      margin-bottom: 22px;
+    }
+    h1 {
+      margin: 0 0 4px;
+      font-size: 1.5rem;
+      letter-spacing: -0.02em;
+    }
+    .sub {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 18px;
+      box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+    }
+    .upload-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .dropzone {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      border: 1.5px dashed #b7c4d3;
+      border-radius: 10px;
+      padding: 14px;
+      background: #fafbfd;
+      cursor: pointer;
+    }
+    .dropzone:hover { border-color: var(--accent); }
+    .dropzone strong { font-size: 0.94rem; }
+    .dropzone span { font-size: 0.82rem; color: var(--muted); }
+    .dropzone input { font-size: 0.84rem; }
+    .preview-box {
+      width: 100%;
+      height: 150px;
+      object-fit: contain;
+      background: #eef2f6;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      display: none;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 18px;
+      font-size: 0.94rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: var(--accent-hover); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .ok { background: var(--ok-bg); color: var(--ok-ink); }
+    .warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .bad { background: var(--bad-bg); color: var(--bad-ink); }
+    .neutral { background: var(--neutral-bg); color: var(--neutral-ink); }
+    .banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      border-radius: 10px;
+      margin-bottom: 14px;
+      font-weight: 600;
+    }
+    .notice {
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 0.86rem;
+      margin-top: 10px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .photo-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      align-items: start;
+    }
+    .photo-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      text-align: center;
+      background: #fafbfd;
+    }
+    .photo-card img {
+      width: 170px;
+      height: 200px;
+      object-fit: contain;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #e9edf2;
+    }
+    .photo-placeholder {
+      width: 160px;
+      height: 185px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 8px;
+      border: 1px dashed #b7c4d3;
+      color: var(--muted);
+      font-size: 0.82rem;
+      padding: 8px;
+    }
+    .meter {
+      height: 10px;
+      border-radius: 999px;
+      background: #e5eaf0;
+      overflow: hidden;
+      margin: 8px 0 6px;
+    }
+    .meter > div {
+      height: 100%;
+      background: var(--accent);
+      transition: width 0.25s ease;
+    }
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .extra-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+      font-size: 0.88rem;
+    }
+    .extra-item {
+      background: #f7f9fc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .extra-item div:first-child {
+      font-size: 0.76rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    details pre {
+      background: #10161e;
+      color: #e6edf3;
+      padding: 12px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.8rem;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Aadhaar OCR &amp; QR Check</h1>
+      <p class="sub">Local-only comparison of printed card OCR, decoded QR text, and embedded QR portrait. Images are never saved.</p>
+    </header>
+
+    <section class="panel">
+      <form id="verify-form">
+        <div class="upload-grid">
+          <label class="dropzone">
+            <strong>1. Aadhaar Front</strong>
+            <span>Name, DOB, gender, Aadhaar number &amp; photo</span>
+            <input id="front-input" type="file" name="front" accept="image/*" required />
+            <img id="front-preview" class="preview-box" alt="Front preview" />
+          </label>
+          <label class="dropzone">
+            <strong>2. Aadhaar Back (QR)</strong>
+            <span>Optional for e-Aadhaar if QR is on front</span>
+            <input id="back-input" type="file" name="back" accept="image/*" />
+            <img id="back-preview" class="preview-box" alt="Back preview" />
+          </label>
+        </div>
+        <div id="same-file-warn" class="notice warn hidden">
+          Both fields have the same file selected. Upload the back side containing the QR code in slot 2.
+        </div>
+        <div class="actions">
+          <button id="submit-btn" type="submit">Verify Aadhaar</button>
+          <span id="status-text" class="sub"></span>
+        </div>
+      </form>
+      <div id="error-box" class="notice bad hidden"></div>
+    </section>
+
+    <section id="results" class="hidden">
+      <div id="overall-banner" class="banner neutral">
+        <span id="overall-label">Result</span>
+        <span id="qr-meta" class="badge neutral"></span>
+      </div>
+
+      <div class="panel">
+        <h2 style="margin:0 0 10px;font-size:1.05rem;">Text Fields: OCR vs QR</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Field</th>
+              <th>OCR Reading</th>
+              <th>QR Decoded</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="fields-body"></tbody>
+        </table>
+
+        <div class="extra-grid">
+          <div class="extra-item">
+            <div>OCR Aadhaar Number</div>
+            <div id="ocr-uid">—</div>
+          </div>
+          <div class="extra-item">
+            <div>OCR Address</div>
+            <div id="ocr-address">—</div>
+          </div>
+        </div>
+
+        <div id="validation-chips" class="chips"></div>
+        <div id="warnings-box" class="notice warn hidden"></div>
+      </div>
+
+      <div class="panel">
+        <div class="meta-row">
+          <h2 style="margin:0;font-size:1.05rem;">Photo Match: Card vs QR Portrait</h2>
+          <span id="photo-badge" class="badge neutral">—</span>
+        </div>
+        <div class="photo-grid">
+          <div class="photo-card">
+            <div style="font-size:0.84rem;font-weight:600;margin-bottom:8px;">Card Photo</div>
+            <img id="card-photo-img" class="hidden" alt="Card photo crop" />
+            <div id="card-photo-empty" class="photo-placeholder">Not detected</div>
+          </div>
+          <div class="photo-card">
+            <div style="font-size:0.84rem;font-weight:600;margin-bottom:8px;">QR Embedded Photo</div>
+            <img id="qr-photo-img" class="hidden" alt="QR embedded photo" />
+            <div id="qr-photo-empty" class="photo-placeholder">Not available</div>
+          </div>
+        </div>
+        <div style="margin-top:12px;">
+          <div class="sub" id="photo-score-text">Similarity: —</div>
+          <div class="meter"><div id="photo-meter-bar" style="width:0%"></div></div>
+          <div class="sub" id="photo-metrics" style="font-size:0.8rem;"></div>
+          <div class="sub" style="font-size:0.78rem;margin-top:4px;">Local visual similarity heuristic (not biometric face recognition).</div>
+        </div>
+      </div>
+
+      <details class="panel">
+        <summary style="cursor:pointer;font-weight:600;font-size:0.9rem;">Raw JSON response</summary>
+        <pre id="raw-json"></pre>
+      </details>
+    </section>
+  </main>
+
+  <script>
+    const frontInput = document.getElementById("front-input");
+    const backInput = document.getElementById("back-input");
+    const sameWarn = document.getElementById("same-file-warn");
+    const form = document.getElementById("verify-form");
+    const submitBtn = document.getElementById("submit-btn");
+    const statusText = document.getElementById("status-text");
+    const errorBox = document.getElementById("error-box");
+    const results = document.getElementById("results");
+
+    function bindPreview(input, imgId) {
+      input.addEventListener("change", () => {
+        const img = document.getElementById(imgId);
+        const file = input.files[0];
+        if (file) {
+          img.src = URL.createObjectURL(file);
+          img.style.display = "block";
+        } else {
+          img.removeAttribute("src");
+          img.style.display = "none";
+        }
+        const f = frontInput.files[0];
+        const b = backInput.files[0];
+        const same = f && b && f.name === b.name && f.size === b.size;
+        sameWarn.classList.toggle("hidden", !same);
+      });
+    }
+    bindPreview(frontInput, "front-preview");
+    bindPreview(backInput, "back-preview");
+
+    function badgeClass(status) {
+      if (status === "MATCH" || status === "FUZZY_MATCH" || status === "ALL_MATCH" || status === "SAME_PERSON_LIKELY") return "ok";
+      if (status === "MISMATCH" || status === "DIFFERENT_PERSON_LIKELY") return "bad";
+      if (status === "REVIEW" || status === "UNCERTAIN" || status === "OCR_UNAVAILABLE") return "warn";
+      return "neutral";
+    }
+
+    function setPhoto(imgId, emptyId, src, emptyText) {
+      const img = document.getElementById(imgId);
+      const empty = document.getElementById(emptyId);
+      if (src) {
+        img.src = src;
+        img.classList.remove("hidden");
+        empty.classList.add("hidden");
+      } else {
+        img.removeAttribute("src");
+        img.classList.add("hidden");
+        empty.textContent = emptyText;
+        empty.classList.remove("hidden");
+      }
+    }
+
+    function fmtScore(val) {
+      return typeof val === "number" ? val.toFixed(3) : "—";
+    }
+
+    function render(data) {
+      results.classList.remove("hidden");
+      const match = data.match || {};
+      const ocr = data.ocr || {};
+      const qr = data.qr || {};
+      const overall = match.overall || "UNKNOWN";
+
+      const banner = document.getElementById("overall-banner");
+      banner.className = "banner " + badgeClass(overall);
+      document.getElementById("overall-label").textContent = "Overall: " + overall;
+      const metaParts = [];
+      if (match.qr_format) metaParts.push(match.qr_format);
+      if (match.qr_source) metaParts.push("QR from " + match.qr_source);
+      if (!match.qr_decoded && match.reason) metaParts.push(match.reason);
+      document.getElementById("qr-meta").textContent = metaParts.join(" · ") || "No QR";
+
+      const tbody = document.getElementById("fields-body");
+      tbody.innerHTML = "";
+      const fieldMeta = match.fields || {};
+      const labels = [
+        ["name", "Name"],
+        ["dob", "DOB / Year"],
+        ["gender", "Gender"],
+        ["last4", "Last 4 Digits"],
+      ];
+      for (const [key, label] of labels) {
+        const fm = fieldMeta[key] || {};
+        const ocrVal = fm.ocr ?? ocr[key] ?? "—";
+        const qrVal = fm.qr ?? qr[key] ?? "—";
+        const st = fm.status || (qr[key] ? "QR_ONLY" : "MISSING");
+        const scoreSuffix = typeof fm.score === "number" ? ` (${fm.score}%)` : "";
+
+        const tr = document.createElement("tr");
+        const tdLabel = document.createElement("td");
+        tdLabel.textContent = label;
+        const tdOcr = document.createElement("td");
+        tdOcr.textContent = ocrVal;
+        const tdQr = document.createElement("td");
+        tdQr.textContent = qrVal;
+        const tdStatus = document.createElement("td");
+        const badge = document.createElement("span");
+        badge.className = "badge " + badgeClass(st);
+        badge.textContent = st + scoreSuffix;
+        tdStatus.appendChild(badge);
+        tr.append(tdLabel, tdOcr, tdQr, tdStatus);
+        tbody.appendChild(tr);
+      }
+
+      document.getElementById("ocr-uid").textContent = ocr.aadhaar_number || "—";
+      document.getElementById("ocr-address").textContent = ocr.address || "—";
+
+      const chips = document.getElementById("validation-chips");
+      chips.innerHTML = "";
+      const valLabels = {
+        uid_format_ok: "UID Format",
+        uid_first_digit_ok: "First Digit 2-9",
+        uid_verhoeff_ok: "Verhoeff",
+        dob_valid: "DOB Valid",
+        gender_valid: "Gender Valid",
+      };
+      for (const [k, label] of Object.entries(valLabels)) {
+        const v = (data.validation || {})[k];
+        if (v === undefined) continue;
+        const chip = document.createElement("span");
+        chip.className = "badge " + (v === true ? "ok" : v === false ? "bad" : "neutral");
+        chip.textContent = `${label}: ${v === true ? "PASS" : v === false ? "FAIL" : "N/A"}`;
+        chips.appendChild(chip);
+      }
+
+      const warnBox = document.getElementById("warnings-box");
+      if ((data.warnings || []).length) {
+        warnBox.textContent = "Warnings: " + data.warnings.join(" | ");
+        warnBox.classList.remove("hidden");
+      } else {
+        warnBox.classList.add("hidden");
+      }
+
+      const pm = data.photo_match || {};
+      const pStatus = pm.status || "PHOTO_NOT_FOUND";
+      const pBadge = document.getElementById("photo-badge");
+      pBadge.className = "badge " + badgeClass(pStatus);
+      pBadge.textContent = pStatus;
+
+      setPhoto("card-photo-img", "card-photo-empty", pm.card_photo, "Card face not found");
+      setPhoto(
+        "qr-photo-img",
+        "qr-photo-empty",
+        pm.qr_photo,
+        (pm.quality_flags || []).includes("QR_PHOTO_MISSING") ? "No photo embedded in QR" : "Not available"
+      );
+
+      const bar = document.getElementById("photo-meter-bar");
+      if (typeof pm.combined === "number") {
+        const pct = Math.max(0, Math.min(100, Math.round(pm.combined * 100)));
+        document.getElementById("photo-score-text").textContent =
+          `Combined cosine: ${fmtScore(pm.combined)} · AdaFace: ${fmtScore(pm.score_adaface)} · ArcFace: ${fmtScore(pm.score_arcface)}`;
+        bar.style.width = `${pct}%`;
+        bar.style.background =
+          pStatus === "SAME_PERSON_LIKELY" ? "#1d8a4e" :
+          pStatus === "UNCERTAIN" ? "#c27803" : "#c03232";
+      } else {
+        document.getElementById("photo-score-text").textContent = "Similarity: —";
+        bar.style.width = "0%";
+      }
+
+      const detailParts = [];
+      if (pm.thresholds_used) {
+        detailParts.push(`Thresholds: T_low=${pm.thresholds_used.T_low}, T_high=${pm.thresholds_used.T_high}`);
+      }
+      if (pm.quality && pm.quality.qr) {
+        detailParts.push(
+          `QR face: ${pm.quality.qr.face_px}px, blur=${pm.quality.qr.blur_var}, det=${pm.quality.qr.det_conf ?? "fallback"}`
+        );
+      }
+      if (pm.quality_flags && pm.quality_flags.length) {
+        detailParts.push(`Flags: ${pm.quality_flags.join(", ")}`);
+      }
+      if (pm.variant_used && Object.keys(pm.variant_used).length) {
+        const vars = Object.entries(pm.variant_used).map(([k, v]) => `${k}=${v}`).join(", ");
+        detailParts.push(`Variant: ${vars}`);
+      }
+      document.getElementById("photo-metrics").textContent = detailParts.join(" · ");
+
+      const cleanForJson = JSON.parse(JSON.stringify(data));
+      if (cleanForJson.photo_match) {
+        if (cleanForJson.photo_match.card_photo) cleanForJson.photo_match.card_photo = "<base64 image>";
+        if (cleanForJson.photo_match.qr_photo) cleanForJson.photo_match.qr_photo = "<base64 image>";
+      }
+      document.getElementById("raw-json").textContent = JSON.stringify(cleanForJson, null, 2);
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errorBox.classList.add("hidden");
+      const frontFile = frontInput.files[0];
+      if (!frontFile) return;
+
+      const fd = new FormData();
+      fd.append("front", frontFile);
+      if (backInput.files[0]) fd.append("back", backInput.files[0]);
+
+      submitBtn.disabled = true;
+      statusText.textContent = "Running OCR, QR decode, and photo match…";
+      try {
+        const res = await fetch("/api/aadhaar/verify", { method: "POST", body: fd });
+        const payload = await res.json();
+        if (!res.ok) {
+          throw new Error(payload.detail || `Request failed (${res.status})`);
+        }
+        render(payload);
+        statusText.textContent = "Done.";
+      } catch (err) {
+        errorBox.textContent = err.message || String(err);
+        errorBox.classList.remove("hidden");
+        statusText.textContent = "";
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

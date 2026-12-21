@@ -17,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import imaging, layers, rules, samples, storage
+from . import imaging, layers, pipeline_bridge, rules, samples, storage
 from .contracts import Actor, Case, Correction, Decision, Login, Revision, Sample, SelectSample, Summary
 
 # Stay below the multipart parser's 1 MiB in-memory spool threshold.
@@ -263,6 +263,36 @@ def upload(cid: str, verification_id: UUID | None = None, version: int=Form(...)
         raise HTTPException(422,"Choose a registered synthetic PNG or JPEG from the supplied sample pack.")
     token, previous = replay(cid,version,"upload/"+hashlib.sha256(data).hexdigest(),verification_id)
     return previous or process(revision(cid,version),data,sample_id,user,"Synthetic upload accepted",token,verification_id=verification_id)
+
+
+@app.post("/api/screen")
+def screen_ocr_then_ssim(
+    front: UploadFile = File(...),
+    back: UploadFile | None = File(None),
+    _user=Depends(actor),
+):
+    """Run Stage 1 (ocr_module: OCR + QR + face compare) followed by Stage 2 (SSIM)."""
+    front_bytes = front.file.read(pipeline_bridge.MAX_UPLOAD_BYTES + 1)
+    if len(front_bytes) > pipeline_bridge.MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "Maximum image size is 10 MiB.")
+    back_bytes = None
+    back_name = None
+    if back is not None:
+        back_bytes = back.file.read(pipeline_bridge.MAX_UPLOAD_BYTES + 1)
+        if len(back_bytes) > pipeline_bridge.MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "Maximum image size is 10 MiB.")
+        back_name = back.filename
+    try:
+        return pipeline_bridge.run_ocr_then_ssim(
+            front_bytes,
+            front.filename or "front.png",
+            back_bytes,
+            back_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @app.post("/api/cases/{cid}/verifications/{verification_id}/cancel")

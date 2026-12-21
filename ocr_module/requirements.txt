@@ -1,0 +1,40 @@
+# Step 1 OCR Extraction Module (Python 3.10 - 3.13 recommended for PaddlePaddle wheels)
+# Note: On Python 3.14, paddlepaddle prebuilt wheels are not yet available on PyPI;
+# use Python 3.10-3.13 for full PaddleOCR/EasyOCR execution.
+#
+# System dependency (optional, for pyzbar; OpenCV QRCodeDetector works without it):
+#   Fedora/RHEL: sudo dnf install zbar
+#   Debian/Ubuntu: sudo apt install libzbar0
+
+opencv-python-headless==4.10.0.84
+numpy==1.26.4
+pillow==11.0.0
+pydantic==2.9.2
+rapidfuzz==3.10.1
+pyzbar==0.1.9
+zxing-cpp==3.2.2
+qrcode==8.2
+scikit-image==0.26.0
+pytest==8.3.4
+fastapi==0.115.6
+uvicorn==0.32.1
+python-multipart==0.0.20
+httpx==0.28.1
+
+# Optional (requires native libzbar; install with --no-deps to keep numpy==1.26.4):
+#   pyaadhaar==2.0.2
+
+# Face comparison (SCRFD detection + ArcFace; AdaFace ONNX uses onnxruntime)
+onnxruntime==1.20.1
+insightface==0.7.3
+onnx==1.17.0
+matplotlib==3.9.2
+# Optional for AdaFace PyTorch (.ckpt) checkpoints only (CPU wheel):
+#   pip install torch==2.16.0+cpu torchvision==0.29.2+cpu --index-url https://download.pytorch.org/whl/cpu
+
+# Primary OCR backend (install CPU paddlepaddle wheel matching your platform):
+paddlepaddle==3.2.0
+paddleocr==3.2.0
+
+# Fallback OCR backend (English + Hindi: ['en', 'hi']):
+easyocr==1.7.2

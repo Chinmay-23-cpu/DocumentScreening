@@ -1,0 +1,370 @@
+{
+  "aadhaar_secure_clean": {
+    "image": "aadhaar_secure_clean.png",
+    "uid": "234567890124",
+    "last4": "0124",
+    "tokens": [
+      {
+        "text": "Government of India",
+        "conf": 0.97,
+        "bbox": [
+          240,
+          67,
+          493,
+          86
+        ]
+      },
+      {
+        "text": "Unique Identification Authority of India",
+        "conf": 0.97,
+        "bbox": [
+          240,
+          102,
+          571,
+          120
+        ]
+      },
+      {
+        "text": "AARAV MEHTA",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          190,
+          404,
+          207
+        ]
+      },
+      {
+        "text": "DOB: 14/05/1992",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          240,
+          418,
+          257
+        ]
+      },
+      {
+        "text": "MALE",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          290,
+          298,
+          307
+        ]
+      },
+      {
+        "text": "2345 6789 0124",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          428,
+          476,
+          451
+        ]
+      },
+      {
+        "text": "VID : 9123 4567 8901 2345",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          479,
+          453,
+          492
+        ]
+      },
+      {
+        "text": "Mera Aadhaar, Meri Pehchan",
+        "conf": 0.97,
+        "bbox": [
+          300,
+          590,
+          543,
+          606
+        ]
+      }
+    ]
+  },
+  "aadhaar_secure_mismatch": {
+    "image": "aadhaar_secure_mismatch.png",
+    "uid": "234567890124",
+    "last4": "0124",
+    "tokens": [
+      {
+        "text": "Government of India",
+        "conf": 0.97,
+        "bbox": [
+          240,
+          67,
+          493,
+          86
+        ]
+      },
+      {
+        "text": "Unique Identification Authority of India",
+        "conf": 0.97,
+        "bbox": [
+          240,
+          102,
+          571,
+          120
+        ]
+      },
+      {
+        "text": "ROHAN VERMA",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          190,
+          411,
+          207
+        ]
+      },
+      {
+        "text": "DOB: 29/11/1988",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          240,
+          417,
+          257
+        ]
+      },
+      {
+        "text": "MALE",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          290,
+          298,
+          307
+        ]
+      },
+      {
+        "text": "2345 6789 0124",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          428,
+          476,
+          451
+        ]
+      },
+      {
+        "text": "Mera Aadhaar, Meri Pehchan",
+        "conf": 0.97,
+        "bbox": [
+          300,
+          590,
+          543,
+          606
+        ]
+      }
+    ]
+  },
+  "aadhaar_xml_yob": {
+    "image": "aadhaar_xml_yob.png",
+    "uid": "345678901238",
+    "last4": "1238",
+    "tokens": [
+      {
+        "text": "Government of India",
+        "conf": 0.97,
+        "bbox": [
+          240,
+          67,
+          493,
+          86
+        ]
+      },
+      {
+        "text": "Unique Identification Authority of India",
+        "conf": 0.97,
+        "bbox": [
+          240,
+          102,
+          571,
+          120
+        ]
+      },
+      {
+        "text": "MEERA NAIR",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          190,
+          381,
+          207
+        ]
+      },
+      {
+        "text": "Year of Birth: 1990",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          240,
+          441,
+          257
+        ]
+      },
+      {
+        "text": "FEMALE",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          290,
+          329,
+          307
+        ]
+      },
+      {
+        "text": "3456 7890 1238",
+        "conf": 0.97,
+        "bbox": [
+          230,
+          428,
+          476,
+          451
+        ]
+      },
+      {
+        "text": "Mera Aadhaar, Meri Pehchan",
+        "conf": 0.97,
+        "bbox": [
+          300,
+          590,
+          543,
+          606
+        ]
+      }
+    ]
+  },
+  "pan_clean": {
+    "image": "pan_clean.png",
+    "photo_box": [
+      44,
+      150,
+      228,
+      375
+    ],
+    "sig_box": [
+      360,
+      445,
+      760,
+      535
+    ],
+    "tokens": [
+      {
+        "text": "INCOME TAX DEPARTMENT",
+        "conf": 0.97,
+        "bbox": [
+          36,
+          28,
+          383,
+          46
+        ]
+      },
+      {
+        "text": "GOVT. OF INDIA",
+        "conf": 0.97,
+        "bbox": [
+          690,
+          28,
+          890,
+          46
+        ]
+      },
+      {
+        "text": "Permanent Account Number Card",
+        "conf": 0.97,
+        "bbox": [
+          270,
+          74,
+          620,
+          90
+        ]
+      },
+      {
+        "text": "ABCPS1234K",
+        "conf": 0.97,
+        "bbox": [
+          290,
+          156,
+          510,
+          179
+        ]
+      },
+      {
+        "text": "Name",
+        "conf": 0.97,
+        "bbox": [
+          290,
+          227,
+          341,
+          240
+        ]
+      },
+      {
+        "text": "PRIYA SHARMA",
+        "conf": 0.97,
+        "bbox": [
+          290,
+          256,
+          488,
+          274
+        ]
+      },
+      {
+        "text": "Father's Name",
+        "conf": 0.97,
+        "bbox": [
+          290,
+          316,
+          413,
+          330
+        ]
+      },
+      {
+        "text": "RAJESH SHARMA",
+        "conf": 0.97,
+        "bbox": [
+          290,
+          346,
+          517,
+          364
+        ]
+      },
+      {
+        "text": "Date of Birth",
+        "conf": 0.97,
+        "bbox": [
+          44,
+          426,
+          152,
+          440
+        ]
+      },
+      {
+        "text": "22/03/1995",
+        "conf": 0.97,
+        "bbox": [
+          44,
+          457,
+          174,
+          477
+        ]
+      },
+      {
+        "text": "Signature",
+        "conf": 0.97,
+        "bbox": [
+          510,
+          552,
+          592,
+          570
+        ]
+      }
+    ]
+  }
+}
