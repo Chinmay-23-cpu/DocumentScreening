@@ -19,7 +19,7 @@ def components():
                 [
                     str(PYTHON),
                     "-c",
-                    "import importlib.util as u,json;print(json.dumps({p:u.find_spec(p) is not None for p in ['paddleocr','paddle','easyocr','zxingcpp','onnxruntime','insightface','ecdsa']}))",
+                    "import importlib.util as u,json;print(json.dumps({p:u.find_spec(p) is not None for p in ['paddleocr','paddle','easyocr','zxingcpp','onnxruntime','insightface','ecdsa','torch','net']}))",
                 ],
                 capture_output=True,
                 timeout=6,
@@ -50,6 +50,17 @@ def components():
         )
     except (OSError, ValueError, TypeError):
         pass
+    models_dir = ROOT / "ocr_module/models"
+    has_adaface_onnx = (models_dir / "adaface_ir101.onnx").is_file()
+    has_adaface_ckpt = (models_dir / "adaface_ir101_webface12m.ckpt").is_file()
+    if has_adaface_onnx and installed.get("onnxruntime"):
+        adaface_backend = "onnx"
+    elif has_adaface_ckpt and installed.get("torch") and installed.get("net"):
+        adaface_backend = "pytorch"
+    elif has_adaface_ckpt:
+        adaface_backend = "ckpt_missing_runtime"
+    else:
+        adaface_backend = "missing"
     from .reference_enrollment import list_entries as list_enrolled
 
     try:
@@ -84,10 +95,8 @@ def components():
             and any((face / n).is_file() for n in ("glintr100.onnx", "w600k_r50.onnx"))
         ),
         adaface_enabled=adaface_enabled,
-        adaface=any(
-            (ROOT / "ocr_module/models" / n).is_file()
-            for n in ("adaface_ir101.onnx", "adaface_ir101_webface12m.ckpt")
-        ),
+        adaface=adaface_backend in ("onnx", "pytorch"),
+        adaface_backend=adaface_backend,
         reference_store_count=enrolled_count,
         vgg16_advisory="deferred",
         ssim_layouts=sorted(layouts),

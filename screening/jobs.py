@@ -64,6 +64,27 @@ async def inputs(request):
         return (*args, kind), form.get("version"), form.get("retry")
 
 
+def _sanitize_portraits(values):
+    raw = values.get("portrait") if isinstance(values, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    cleaned = {}
+    for key in ("ocr", "qr", "reference_qr"):
+        val = raw.get(key)
+        if (
+            isinstance(val, str)
+            and val.startswith(("data:image/jpeg;base64,", "data:image/png;base64,", "data:image/webp;base64,"))
+            and len(val) <= 250_000
+        ):
+            cleaned[key] = val
+    if not cleaned:
+        return None
+    source = raw.get("ocr_source")
+    if isinstance(source, str) and len(source) <= 100:
+        cleaned["ocr_source"] = source
+    return cleaned
+
+
 def execute(case, job, user, inputs, retry, slots):
     cid = case["id"]
     last_stage = 1
@@ -151,6 +172,7 @@ def execute(case, job, user, inputs, retry, slots):
                 + job
             ],
             job=job,
+            portraits=_sanitize_portraits(values),
         )
         purge()
     except storage.VerificationCancelled:
@@ -250,6 +272,11 @@ def routes(actor, revision, slots):
     def preview(cid: str, jid: UUID, user=Depends(actor)):
         layers, values = read_preview(cid, jid, user)
         return {"layers": layers, "values": values}
+
+    @router.get("/{jid}/portraits")
+    def portraits(cid: str, jid: UUID, _user=Depends(actor)):
+        job_row(cid, jid)
+        return {"portrait": storage.read_portraits(cid, jid)}
 
     @router.post("/{jid}/cancel", response_model=VerificationJob)
     def cancel(cid: str, jid: UUID, user=Depends(actor)):

@@ -287,6 +287,124 @@ def detect_and_decode_qr(image: np.ndarray) -> str | None:
     return None
 
 
+def _clamp_bbox(
+    x1: float, y1: float, x2: float, y2: float, w: int, h: int
+) -> list[int] | None:
+    cx1 = max(0, min(w, int(round(min(x1, x2)))))
+    cy1 = max(0, min(h, int(round(min(y1, y2)))))
+    cx2 = max(0, min(w, int(round(max(x1, x2)))))
+    cy2 = max(0, min(h, int(round(max(y1, y2)))))
+    if cx2 <= cx1 or cy2 <= cy1:
+        return None
+    return [cx1, cy1, cx2, cy2]
+
+
+def _detect_bbox_single(gray: np.ndarray, pad: int = 0) -> list[int] | None:
+    h, w = gray.shape[:2]
+    src = _add_quiet_zone(gray, pad) if pad > 0 else gray
+    try:
+        detector = cv2.QRCodeDetector()
+        ok, points = detector.detect(src)
+        if ok and points is not None:
+            pts = points.reshape(-1, 2)
+            box = _clamp_bbox(
+                float(pts[:, 0].min()) - pad,
+                float(pts[:, 1].min()) - pad,
+                float(pts[:, 0].max()) - pad,
+                float(pts[:, 1].max()) - pad,
+                w,
+                h,
+            )
+            if box is not None:
+                return box
+    except cv2.error:
+        pass
+    try:
+        import zxingcpp  # type: ignore[import-not-found]
+
+        barcodes = zxingcpp.read_barcodes(
+            src,
+            formats=zxingcpp.BarcodeFormat.QRCode,
+            try_rotate=True,
+            try_downscale=True,
+            try_invert=True,
+        )
+        for bc in barcodes:
+            pos = getattr(bc, "position", None)
+            if pos is None:
+                continue
+            corners = (
+                getattr(pos, "top_left", None),
+                getattr(pos, "top_right", None),
+                getattr(pos, "bottom_right", None),
+                getattr(pos, "bottom_left", None),
+            )
+            if all(c is not None for c in corners):
+                xs = [float(c.x) - pad for c in corners]
+                ys = [float(c.y) - pad for c in corners]
+                box = _clamp_bbox(min(xs), min(ys), max(xs), max(ys), w, h)
+                if box is not None:
+                    return box
+    except Exception:
+        pass
+    try:
+        from pyzbar.pyzbar import decode as zbar_decode  # type: ignore[import-not-found]
+
+        for sym in zbar_decode(src):
+            if sym.type != "QRCODE":
+                continue
+            polygon = getattr(sym, "polygon", None)
+            if polygon:
+                xs = [float(p.x) - pad for p in polygon]
+                ys = [float(p.y) - pad for p in polygon]
+                box = _clamp_bbox(min(xs), min(ys), max(xs), max(ys), w, h)
+                if box is not None:
+                    return box
+            rect = getattr(sym, "rect", None)
+            if rect is not None:
+                box = _clamp_bbox(
+                    float(rect.left) - pad,
+                    float(rect.top) - pad,
+                    float(rect.left + rect.width) - pad,
+                    float(rect.top + rect.height) - pad,
+                    w,
+                    h,
+                )
+                if box is not None:
+                    return box
+    except Exception:
+        pass
+    return None
+
+
+def detect_qr_bbox(image: np.ndarray) -> list[int] | None:
+    """Locate an Aadhaar QR bounding box [x1, y1, x2, y2] in original image coordinates."""
+    if image is None or image.size == 0:
+        return None
+    h, w = image.shape[:2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    box = _detect_bbox_single(gray, pad=0)
+    if box is not None:
+        return box
+    # Retry common Aadhaar QR regions so dense/small codes still map back to image coords.
+    regions = (
+        (int(w * 0.45), int(h * 0.30), w, h),
+        (int(w * 0.45), 0, w, h),
+        (0, 0, int(w * 0.55), h),
+        (0, int(h * 0.25), w, h),
+    )
+    for x0, y0, x1, y1 in regions:
+        crop = gray[y0:y1, x0:x1]
+        if crop.size == 0 or min(crop.shape[:2]) < 32:
+            continue
+        sub = _detect_bbox_single(crop, pad=20)
+        if sub is not None:
+            mapped = _clamp_bbox(sub[0] + x0, sub[1] + y0, sub[2] + x0, sub[3] + y0, w, h)
+            if mapped is not None:
+                return mapped
+    return None
+
+
 def _split_first_n_fields(buffer: bytes, count: int) -> list[bytes]:
     """Split only the first `count` 0xFF-delimited fields so photo bytes are untouched."""
     fields: list[bytes] = []

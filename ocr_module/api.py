@@ -369,12 +369,13 @@ def _verify_aadhaar_images(
     match_dict["qr_source"] = qr_source
     if qr_source:
         try:
+            from .qr_aadhaar import detect_qr_bbox
+
             image = back_image if qr_source == "back" else front_image
-            ok, points = cv2.QRCodeDetector().detect(image)
-            if ok:
-                x, y, w, h = cv2.boundingRect(points)
-                match_dict["region"] = [x, y, x + w, y + h]
-        except cv2.error:
+            region = detect_qr_bbox(image)
+            if region is not None:
+                match_dict["region"] = region
+        except (cv2.error, ValueError):
             pass
     for entry in match_dict.get("mismatched_fields", []):
         if entry.get("bbox") is not None:

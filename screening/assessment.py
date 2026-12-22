@@ -103,6 +103,59 @@ def _is_face_mismatch(face: dict | None) -> bool:
     return not _LIMITED_FACE_FLAGS.intersection(face.get("quality_flags") or [])
 
 
+def _is_face_match(face: dict | None) -> bool:
+    """True when card and QR portraits match without quality or alignment limitations."""
+    if not isinstance(face, dict) or face.get("combined") is None:
+        return False
+    if face.get("status") != "SAME_PERSON_LIKELY":
+        return False
+    return not _LIMITED_FACE_FLAGS.intersection(face.get("quality_flags") or [])
+
+
+def _face_explanation(face: dict | None) -> str:
+    """Build a clear, evidence-based explanation for the card vs QR portrait check."""
+    if not isinstance(face, dict) or face.get("combined") is None:
+        return "No comparable QR portrait or printed face was recovered."
+    score = float(face["combined"])
+    limited = sorted(_LIMITED_FACE_FLAGS.intersection(face.get("quality_flags") or []))
+    thresholds = face.get("thresholds_used") or {}
+    t_high = thresholds.get("T_high")
+    t_low = thresholds.get("T_low")
+    has_high = isinstance(t_high, (int, float)) and not isinstance(t_high, bool)
+    has_low = isinstance(t_low, (int, float)) and not isinstance(t_low, bool)
+    calibrated = bool(face.get("calibrated"))
+
+    if face.get("status") == "DIFFERENT_PERSON_LIKELY" and not limited:
+        return (
+            f"Card photograph does not match the embedded QR portrait (cosine {score:.3f}). "
+            "Document is flagged as tampered; inspect both portraits manually."
+        )
+    if limited:
+        reasons = ", ".join(flag.replace("_", " ").lower() for flag in limited)
+        return (
+            f"Face similarity is {score:.3f} cosine, but image quality or alignment "
+            f"limits reliability ({reasons}). Compare both portraits visually."
+        )
+    if face.get("status") == "SAME_PERSON_LIKELY":
+        threshold_note = f" >= threshold {float(t_high):.2f}" if has_high else ""
+        cal_note = "" if calibrated else "; provisional uncalibrated threshold"
+        return f"Card and QR portraits match (cosine {score:.3f}{threshold_note}{cal_note})."
+    band = (
+        f"; thresholds {float(t_low):.2f}–{float(t_high):.2f}"
+        if has_low and has_high
+        else ""
+    )
+    if score < 0.30:
+        return (
+            f"Card and QR portraits show low similarity (cosine {score:.3f}{band}). "
+            "Compare both portraits visually."
+        )
+    return (
+        f"Card and QR portrait similarity is borderline (cosine {score:.3f}{band}). "
+        "Compare both portraits visually."
+    )
+
+
 def _only_soft_char5_failed(measurement: dict) -> bool:
     """True when a historical PAN standards failure came only from the soft char5 heuristic."""
     if measurement.get("pan_char5_matches_name") is not False:
@@ -476,7 +529,7 @@ def decide(checks: list[Check], masked=None, failed=False, *, reference_review_o
     )
 
 
-def collect(kind, quality, evidence, layouts):
+def collect(kind, quality, evidence, layouts, *, reference_review_only=False):
     checks = []
 
     def add(
@@ -821,9 +874,7 @@ def collect(kind, quality, evidence, layouts):
         or "front",
     )
     face = evidence.get("face", {})
-    limited = {"ALIGNMENT_FALLBACK", "LOW_CARD_QUALITY", "LOW_QR_QUALITY"}.intersection(
-        face.get("quality_flags") or []
-    )
+    limited = _LIMITED_FACE_FLAGS.intersection(face.get("quality_flags") or [])
     face_mismatch = _is_face_mismatch(face)
     applicable = not pan or individual or not validation.get("entity_type_valid")
     status = (
@@ -839,27 +890,16 @@ def collect(kind, quality, evidence, layouts):
             else "UNCERTAIN"
         )
     )
-    if status == "PASS" and (not face.get("calibrated") or limited):
+    if status == "PASS" and (
+        limited or (not reference_review_only and not face.get("calibrated"))
+    ):
         status = "UNCERTAIN"
     add(
         "face",
         11,
         status,
         "Card and QR portraits",
-        (
-            (
-                f"Card photograph does not match the embedded QR portrait (cosine {float(face['combined']):.3f}). "
-                "Document is flagged as tampered; inspect both portraits manually."
-                if face_mismatch
-                else "Image quality or alignment limits the face score. Compare the available portraits visually."
-                if limited
-                else "Face similarity is supporting evidence. Compare the portraits visually if the result is inconclusive."
-            )
-            if face.get("combined") is not None
-            else "No comparable QR portrait or printed face was recovered."
-        )
-        if applicable
-        else "Non-individual holder.",
+        _face_explanation(face) if applicable else "Non-individual holder.",
         face,
         required=applicable,
         action=(
@@ -883,7 +923,7 @@ def collect(kind, quality, evidence, layouts):
 
 def assess(kind, quality, evidence, layouts, failed=False, *, paired=None, reference_review_only=False):
     n = 1 if kind == "pan" else 2
-    checks = collect(kind, quality, evidence, layouts)
+    checks = collect(kind, quality, evidence, layouts, reference_review_only=reference_review_only)
     if reference_review_only:
         for check in checks:
             if check.id != "printed" and not (check.id == "face" and check.status == "FAIL"):
@@ -1115,14 +1155,27 @@ def assessment_for_review(a):
         )
         for r in reasons
     )
+    ref_only = bool(a.get("reference_review_only"))
     outdated_portrait = any(
         c["id"] == "face"
-        and _is_face_mismatch(c.get("measurement"))
         and (
-            c.get("status") != "FAIL"
-            or not c.get("required")
-            or "tampered" not in str(c.get("explanation", "")).lower()
-            or not any(r.get("code") == "PORTRAIT_MISMATCH" for r in reasons)
+            (
+                _is_face_mismatch(c.get("measurement"))
+                and (
+                    c.get("status") != "FAIL"
+                    or not c.get("required")
+                    or "tampered" not in str(c.get("explanation", "")).lower()
+                    or not any(r.get("code") == "PORTRAIT_MISMATCH" for r in reasons)
+                )
+            )
+            or (
+                ref_only
+                and _is_face_match(c.get("measurement"))
+                and (
+                    c.get("status") != "PASS"
+                    or "supporting evidence" in str(c.get("explanation", "")).lower()
+                )
+            )
         )
         for c in a["checks"]
     )
@@ -1197,12 +1250,12 @@ def assessment_for_review(a):
             if _is_face_mismatch(check.measurement):
                 check.status = "FAIL"
                 check.required = True
-                check.explanation = (
-                    f"Card photograph does not match the embedded QR portrait "
-                    f"(cosine {float(check.measurement['combined']):.3f}). "
-                    "Document is flagged as tampered; inspect both portraits manually."
-                )
+                check.explanation = _face_explanation(check.measurement)
                 check.action = "Do not accept this submission. Card and QR portraits do not match; inspect the original manually."
+            elif ref_only and _is_face_match(check.measurement):
+                check.status = "PASS"
+                check.explanation = _face_explanation(check.measurement)
+                check.action = "Inspect the original and confirm manually."
             elif check.status == "FAIL":
                 check.status = "UNCERTAIN"
                 check.explanation = "Compare the available portraits visually."

@@ -166,7 +166,26 @@ def minimize(result):
     first = mismatches[0] if mismatches else {}
     from .face_compare import load_face_config
 
-    calibrated = load_face_config().get("calibration", {}).get("calibrated") is True
+    face_cfg = load_face_config()
+    cal_cfg = face_cfg.get("calibration") or {}
+    thr_by_model = face_cfg.get("thresholds_by_model")
+    model_key = face.get("model_key")
+    if not model_key:
+        active_models = []
+        if face.get("score_adaface") is not None:
+            active_models.append("adaface")
+        if face.get("score_arcface") is not None:
+            active_models.append("arcface")
+        model_key = "+".join(sorted(active_models)) if active_models else None
+    calibrated = cal_cfg.get("calibrated") is True and (
+        not isinstance(thr_by_model, dict)
+        or not thr_by_model
+        or (
+            bool(model_key)
+            and isinstance(thr_by_model.get(model_key), dict)
+            and thr_by_model[model_key].get("calibrated", True) is True
+        )
+    )
 
     def _minimize_pair(pair):
         if not isinstance(pair, dict) or not pair:
@@ -189,6 +208,7 @@ def minimize(result):
 
     face_dict = dict(
         calibrated=calibrated,
+        model_key=model_key,
         **{
             k: face.get(k)
             for k in (

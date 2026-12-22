@@ -1,12 +1,12 @@
 {
   "models": {
     "adaface": {
-      "enabled": false,
+      "enabled": true,
       "weight": 0.6,
       "architecture": "ir_101",
       "onnx_path": "models/adaface_ir101.onnx",
       "checkpoint_path": "models/adaface_ir101_webface12m.ckpt",
-      "note": "Official weights: mk-minchul/AdaFace (adaface_ir101_webface12m.ckpt) or HuggingFace minchul/cvlface_adaface_ir101_webface12m"
+      "note": "Exported from minchul/cvlface_adaface_ir101_webface12m (BGR->RGB baked into ONNX). Free for non-commercial research; commercial use requires a license from MSU Technologies (msut@msu.edu)."
     },
     "arcface": {
       "enabled": true,

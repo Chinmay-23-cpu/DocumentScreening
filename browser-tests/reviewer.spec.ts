@@ -16,11 +16,33 @@ async function openEvidence(page:Page, section:string) {
   await expect(page.locator(".review-tools")).toHaveCount(0);
   await page.getByRole("button",{name:section,exact:true}).click();
   const row = page.getByRole("row").filter({has:page.getByRole("link",{name:cid})});
-  const popup = page.waitForEvent("popup");
+  await expect(row).toBeVisible();
+  const actionLinks = await row.evaluate(tr =>
+    Array.from(tr.querySelectorAll<HTMLAnchorElement>(".row-actions a")).map(a => {
+      const r = a.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { text: a.textContent, same: top === a || a.contains(top), target: a.getAttribute("target"), href: a.getAttribute("href") };
+    })
+  );
+  for (const link of actionLinks) {
+    expect(link.same, `${link.text} link must not be covered by row overlay`).toBe(true);
+    if (link.text === "Evidence") {
+      expect(link.target).toBeNull();
+      expect(link.href).toBe("#evidence/" + cid);
+    } else if (link.text === "Report") {
+      expect(link.target).toBe("_blank");
+      expect(link.href).toContain("/api/cases/" + cid + "/report");
+    }
+  }
   await row.getByRole("link", { name: cid }).click();
-  const evidence = await popup;
+  await expect(page).toHaveURL(new RegExp("#evidence/" + cid + "$"));
+  await expect(page.getByRole("heading",{name:"Case evidence",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:new RegExp("^Case "+cid+"\\b")})).toBeVisible();
+  const evidence = await page.context().newPage();
+  await evidence.goto(page.url());
   await expect(evidence.getByRole("heading",{name:"Case evidence",exact:true})).toBeVisible();
   await expect(evidence.getByRole("heading",{name:new RegExp("^Case "+cid+"\\b")})).toBeVisible();
+  await page.goBack();
   await expect(page.getByRole("heading",{name:section,exact:true})).toBeVisible();
   await page.goBack();
   await expect(page.getByRole("button",{name:"Add document to case"})).toBeVisible();

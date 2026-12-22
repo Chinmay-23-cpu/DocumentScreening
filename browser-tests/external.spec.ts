@@ -94,7 +94,7 @@ test("PAN local OCR, evidence, saved review and redacted report", async ({
     .getByLabel("PAN image", { exact: true })
     .setInputFiles(sample("pan_clean"));
   await page.getByText("Start Verification").click();
-  await expect(page.locator(".step-title")).toHaveCount(13);
+  await expect(page.locator(".step-title")).toHaveCount(12);
   await expect(
     page.getByRole("region", { name: "Verification result" }),
   ).toBeVisible({ timeout: 150000 });
@@ -223,6 +223,9 @@ test("Aadhaar rejects printed and QR mismatches and discards the live values", a
   await expect(table).toBeVisible();
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.getByRole("button", { name: "Reset", exact: true }).click();
+  const overlay = page.locator(".card-annotation-layer");
+  await expect(overlay).toHaveAttribute("data-facing-front", "true");
+  await expect(overlay.locator(".card-callout").first()).toBeVisible();
   const canvas = page.locator(".texture canvas");
   await canvas.scrollIntoViewIfNeeded();
   const bounds = (await canvas.boundingBox())!;
@@ -233,10 +236,65 @@ test("Aadhaar rejects printed and QR mismatches and discards the live values", a
   const width = png.readUInt32BE(16);
   const height = png.readUInt32BE(20);
   const aspect = width / height;
-  const scale = Math.min(0.95, 0.99 * bounds.width / bounds.height / aspect);
-  const projection = bounds.height / (2 * Math.tan(17 * Math.PI / 180) * (4 - 0.0225 * scale));
-  const x = bounds.x + bounds.width / 2 + ((box[0] + box[2]) / width - 1) * scale * aspect * projection;
-  const y = bounds.y + bounds.height / 2 + ((box[1] + box[3]) / height - 1) * scale * projection;
+  const compact = bounds.width < 700 || bounds.width / bounds.height < 1.05;
+  const maxPillH = compact
+    ? Math.max(
+        ...(await overlay
+          .locator(".card-callout")
+          .evaluateAll((els) => els.map((el) => (el as HTMLElement).offsetHeight))),
+        0,
+      )
+    : 0;
+  const gutterX = compact ? 18 : Math.max(182, Math.min(256, bounds.width * 0.25));
+  const gutterY = compact
+    ? Math.max(76, Math.min(bounds.height * 0.32, Math.max(76, maxPillH + 22)))
+    : Math.max(52, Math.min(88, bounds.height * 0.14));
+  const halfFrustumH = 4 * Math.tan((17 * Math.PI) / 180);
+  const halfFrustumW = (halfFrustumH * bounds.width) / bounds.height;
+  const availWFrac = Math.max(0.36, (bounds.width - 2 * gutterX) / bounds.width);
+  const availHFrac = Math.max(0.36, (bounds.height - 2 * gutterY) / bounds.height);
+  const scale = Math.min(halfFrustumH * availHFrac, (halfFrustumW * availWFrac) / aspect);
+  const projection = bounds.height / (2 * Math.tan((17 * Math.PI) / 180) * (4 - 0.0225 * scale));
+  const cardLeft = bounds.x + bounds.width / 2 - scale * aspect * projection;
+  const cardRight = bounds.x + bounds.width / 2 + scale * aspect * projection;
+  const cardTop = bounds.y + bounds.height / 2 - scale * projection;
+  const cardBottom = bounds.y + bounds.height / 2 + scale * projection;
+  const calloutCount = await overlay.locator(".card-callout").count();
+  for (let i = 0; i < calloutCount; i++) {
+    const cb = (await overlay.locator(".card-callout").nth(i).boundingBox())!;
+    const overlapsCard =
+      cb.x < cardRight && cb.x + cb.width > cardLeft && cb.y < cardBottom && cb.y + cb.height > cardTop;
+    expect(overlapsCard).toBe(false);
+  }
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(overlay).toHaveAttribute("data-facing-front", "false");
+  await expect(overlay).toHaveCSS("visibility", "hidden");
+  await page.getByRole("button", { name: "Front", exact: true }).click();
+  await expect(overlay).toHaveAttribute("data-facing-front", "true");
+  await canvas.scrollIntoViewIfNeeded();
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const fresh = (await canvas.boundingBox())!;
+  const freshCompact = fresh.width < 700 || fresh.width / fresh.height < 1.05;
+  const fMaxPillH = freshCompact
+    ? Math.max(
+        ...(await overlay
+          .locator(".card-callout")
+          .evaluateAll((els) => els.map((el) => (el as HTMLElement).offsetHeight))),
+        0,
+      )
+    : 0;
+  const fgx = freshCompact ? 18 : Math.max(182, Math.min(256, fresh.width * 0.25));
+  const fgy = freshCompact
+    ? Math.max(76, Math.min(fresh.height * 0.32, Math.max(76, fMaxPillH + 22)))
+    : Math.max(52, Math.min(88, fresh.height * 0.14));
+  const fHalfW = (halfFrustumH * fresh.width) / fresh.height;
+  const fScale = Math.min(
+    halfFrustumH * Math.max(0.36, (fresh.height - 2 * fgy) / fresh.height),
+    (fHalfW * Math.max(0.36, (fresh.width - 2 * fgx) / fresh.width)) / aspect,
+  );
+  const fProj = fresh.height / (2 * Math.tan((17 * Math.PI) / 180) * (4 - 0.0225 * fScale));
+  const x = fresh.x + fresh.width / 2 + ((box[0] + box[2]) / width - 1) * fScale * aspect * fProj;
+  const y = fresh.y + fresh.height / 2 + ((box[1] + box[3]) / height - 1) * fScale * fProj;
   await page.mouse.click(x, y);
   await expect(table.locator('tr[aria-current="true"]')).toContainText("Name");
   await expect(table.locator(".compare-MISMATCH")).toHaveCount(2);

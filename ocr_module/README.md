@@ -12,10 +12,31 @@ Provide complete, trusted local model directories under the account that runs Fo
 | EasyOCR fallback | `~/.EasyOCR/model/craft_mlt_25k.pth` and `devanagari.pth` |
 | PAN QR | Pinned `third_party/OPANqr` at `443820f59e1f4d6a83ed757c7059b81d767f3da5`, ZXing and OpenCV. Optional pyzbar requires native ZBar |
 | SCRFD and ArcFace | `~/.insightface/models/buffalo_l/` with detector and recognition weights |
-| Optional AdaFace | Disabled by default in [config.json](config.json) (`enabled: false`). Only enable after provisioning trusted licensed weights |
+| Optional AdaFace | Provisioned offline as `ocr_module/models/adaface_ir101.onnx` (gitignored, enabled in [config.json](config.json)). Non-commercial research only; commercial use requires an MSU Technologies license (`msut@msu.edu`) |
 | Document SSIM | The main environment evaluates the [local calibration](../docs/SSIM_CALIBRATION.md) separately and passes aligned references over `--with-refs` when matched |
 
-A missing detector, unreadable portrait, unsupported QR, unsigned XML or missing issuer key can leave a check unavailable (`abstention_reason` is reported). Face calibration is disabled. Legacy `photo_match.py`, `pan_debug.py`, and `static/index.html` were removed; OpenCV portrait detection helpers live in `portrait_detect.py`. Finding a PAN signature area identifies a region only. OPANqr v1 and some non-individual PAN layouts have incomplete support.
+A missing detector, unreadable portrait, unsupported QR, unsigned XML or missing issuer key can leave a check unavailable (`abstention_reason` is reported). Face calibration is disabled until validated on sufficient independent identities. Legacy `photo_match.py`, `pan_debug.py`, and `static/index.html` were removed; OpenCV portrait detection helpers live in `portrait_detect.py`. Finding a PAN signature area identifies a region only. OPANqr v1 and some non-individual PAN layouts have incomplete support.
+
+## Face calibration & optional AdaFace provisioning
+
+- **Dry-run pilot (never modifies `config.json`):**
+  ```sh
+  .venv-ocr/bin/python -m ocr_module.calibrate_faces \
+    --manifest ssim_dataset/manifest.csv \
+    --dataset-root ssim_dataset \
+    --out-dir output/face_calibration/pilot_arcface
+  ```
+  Outputs aggregate, PII-free `calibration_report.json`, `histograms.png`, and `roc_curve.png`. Use `--modes card_to_qr card_to_card qr_to_qr` to evaluate additional comparison modes and `--sweep-weights 0.0,0.4,0.5,0.6,0.7,1.0` when both AdaFace and ArcFace are loaded.
+- **Applying calibrated thresholds:** Passing `--apply` updates `thresholds`, `thresholds_by_model`, and `calibration` in [config.json](config.json) (saving a timestamped `.bak` copy) only when at least `--min-identities` (default `20`; ideally `50–100+`) unique identities are present. Small pilots (such as 5 identities) cannot resolve `FAR/FRR = 0.01` and must stay uncalibrated (`"calibrated": false`).
+- **Offline AdaFace IR-101 provisioning (CVLFace safetensors or `.ckpt`):**
+  1. Official `mk-minchul/AdaFace` / `minchul/cvlface_adaface_ir101_webface12m` weights are **free for non-commercial research only**; commercial use requires a license from Michigan State University (`msut@msu.edu`).
+  2. Prefer ONNX (`ocr_module/models/adaface_ir101.onnx`, gitignored) so runtime needs only `onnxruntime` without PyTorch or `net.py`. Note that CVLFace weights expect `RGB` while legacy `mk-minchul/AdaFace` checkpoints expect `BGR`; `--input-color rgb` bakes the BGR→RGB flip into the exported ONNX graph to match `AdaFaceEmbedder.preprocess_bgr`:
+     ```sh
+     .venv-ocr/bin/python scripts/export_adaface_onnx.py --safetensors ocr_module/models/cvlface_adaface_ir101_webface12m.safetensors --input-color rgb
+     .venv-ocr/bin/python scripts/export_adaface_onnx.py --verify-only ocr_module/models/adaface_ir101.onnx
+     .venv-ocr/bin/python scripts/export_adaface_onnx.py --checkpoint /path/to/adaface_ir101_webface12m.ckpt --adaface-repo /path/to/AdaFace
+     ```
+  3. Confirm readiness with `.venv/bin/python -m screening.readiness` (`adaface: true`, `adaface_backend: "onnx"`). To disable AdaFace and return to faster ArcFace-only screening (~1.3s vs ~7.7s per card on CPU), set `models.adaface.enabled: false` in [config.json](config.json).
 
 ## Optional authenticated HTTP transport
 

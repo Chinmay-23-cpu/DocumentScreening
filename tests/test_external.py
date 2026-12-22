@@ -521,3 +521,142 @@ def test_year_only_retry_cannot_resolve_full_date_discrepancy():
     data["qr"]["metadata"] = {}
     retry["assessment"] = evaluate_aadhaar(data).model_dump()
     assert not clearance_blocked([first, retry])
+
+
+def test_persisted_portraits_survive_cache_clear_and_respect_rbac_and_expiry(
+    client, monkeypatch
+):
+    from screening import jobs
+
+    fake_portrait_ocr = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/"
+    fake_portrait_qr = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+
+    def fake_pipeline(*args, **kwargs):
+        return {
+            "layers": [],
+            "review_values": {
+                "name": {"ocr": "PRIVATE NAME", "qr": "PRIVATE QR"},
+                "portrait": {
+                    "ocr": fake_portrait_ocr,
+                    "qr": fake_portrait_qr,
+                    "ocr_source": "Aligned printed face",
+                    "bad": "javascript:alert(1)",
+                },
+            },
+            "assessment": evaluate_aadhaar(aadhaar_evidence()).model_dump(),
+        }
+
+    monkeypatch.setattr(bridge, "run_ocr_then_ssim", fake_pipeline)
+    path = create(client)
+    jid = str(uuid4())
+    url = path + "/jobs/" + jid
+    files = {"front": ("front.png", png()), "back": ("back.png", png(color="blue"))}
+    assert (
+        client.post(
+            url, files=files, data={"version": "1", "doc_type": "aadhaar"}
+        ).status_code
+        == 202
+    )
+    assert wait(client, url) == "completed"
+
+    case = client.get(path).json()
+    assert "data:image" not in str(case)
+    assert "PRIVATE NAME" not in str(case)
+
+    # Simulate server restart / 5-minute TTL eviction.
+    with jobs.mutex:
+        jobs.cache.clear()
+    assert not client.get(url + "/preview").json()["values"]
+
+    resp = client.get(url + "/portraits")
+    assert resp.status_code == 200
+    assert resp.headers["Cache-Control"] == "no-store"
+    portrait = resp.json()["portrait"]
+    assert portrait == {
+        "ocr": fake_portrait_ocr,
+        "qr": fake_portrait_qr,
+        "ocr_source": "Aligned printed face",
+    }
+
+    # Encrypted at rest inside the portraits table.
+    with storage.engine.connect() as db:
+        raw_blob = db.exec_driver_sql("SELECT body FROM portraits").scalar_one()
+    assert b"data:image" not in raw_blob and b"PRIVATE" not in raw_blob
+
+    # Another reviewer cannot access it; admin can.
+    client.cookies.clear()
+    login(client, "second")
+    assert client.get(url + "/portraits").status_code == 404
+    client.cookies.clear()
+    login(client, "admin")
+    assert client.get(url + "/portraits").json()["portrait"] == portrait
+
+    # Unauthenticated access is rejected.
+    client.cookies.clear()
+    assert client.get(url + "/portraits").status_code == 401
+
+    # Expired cases also purge persisted portrait rows.
+    with storage.engine.begin() as db:
+        db.exec_driver_sql("UPDATE cases SET created_at='2001-01-01'")
+    assert storage.expire() == 1
+    with storage.engine.connect() as db:
+        assert db.exec_driver_sql("SELECT count(*) FROM portraits").scalar_one() == 0
+
+
+def test_queue_order_ignores_report_exports_and_search_matches_labels(
+    client, monkeypatch
+):
+    mismatch_data = aadhaar_evidence()
+    mismatch_data["qr"]["comparisons"]["name"] = "MISMATCH"
+
+    calls = 0
+
+    def fake_pipeline(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        data = mismatch_data if calls == 1 else aadhaar_evidence()
+        return {
+            "layers": [],
+            "review_values": {},
+            "assessment": evaluate_aadhaar(data).model_dump(),
+        }
+
+    monkeypatch.setattr(bridge, "run_ocr_then_ssim", fake_pipeline)
+    files = {"front": ("front.png", png()), "back": ("back.png", png(color="blue"))}
+
+    first_path = create(client)
+    first_id = first_path.rsplit("/", 1)[-1]
+    first_url = first_path + "/jobs/" + str(uuid4())
+    assert (
+        client.post(
+            first_url, files=files, data={"version": "1", "doc_type": "aadhaar"}
+        ).status_code
+        == 202
+    )
+    assert wait(client, first_url) == "completed"
+
+    second_path = create(client)
+    second_id = second_path.rsplit("/", 1)[-1]
+    second_url = second_path + "/jobs/" + str(uuid4())
+    assert (
+        client.post(
+            second_url, files=files, data={"version": "1", "doc_type": "aadhaar"}
+        ).status_code
+        == 202
+    )
+    assert wait(client, second_url) == "completed"
+
+    before = [row["id"] for row in client.get("/api/cases?view=history").json()]
+    assert before == [second_id, first_id]
+
+    assert client.get(first_path + "/report").status_code == 200
+    after = [row["id"] for row in client.get("/api/cases?view=history").json()]
+    assert after == [second_id, first_id]
+
+    assert [row["id"] for row in client.get("/api/cases?view=flagged").json()] == [first_id]
+    assert [
+        row["id"] for row in client.get("/api/cases?view=history&q=rejected").json()
+    ] == [first_id]
+    assert [
+        row["id"] for row in client.get("/api/cases?view=history&q=disagrees").json()
+    ] == [first_id]

@@ -65,7 +65,7 @@ def now():
 def migrate():
     with engine.begin() as db:
         version = db.exec_driver_sql("PRAGMA user_version").scalar_one()
-        if version > 3:
+        if version > 4:
             raise RuntimeError("Database schema requires a newer workstation.")
         if version == 0:
             for statement in (
@@ -94,6 +94,12 @@ def migrate():
                 "CREATE UNIQUE INDEX IF NOT EXISTS active_job ON jobs(case_id) WHERE state='running'"
             )
             db.exec_driver_sql("PRAGMA user_version=3")
+        if version < 4:
+            db.exec_driver_sql(
+                "CREATE TABLE IF NOT EXISTS portraits (case_id TEXT NOT NULL, job_id TEXT NOT NULL, body BLOB NOT NULL, "
+                "PRIMARY KEY(case_id, job_id))"
+            )
+            db.exec_driver_sql("PRAGMA user_version=4")
 
 
 class VerificationCancelled(Exception):
@@ -171,15 +177,20 @@ def create(actor, score):
     return case["id"]
 
 
-def cases(view="history"):
+def cases(view="history", owner_filter=None):
     from .case_status import summary
 
     with engine.connect() as db:
         rows = db.execute(
             text("""
-            SELECT s.body, EXISTS(SELECT 1 FROM jobs j WHERE j.case_id=c.id AND j.state='running') AS running
+            SELECT s.body,
+                   EXISTS(SELECT 1 FROM jobs j WHERE j.case_id=c.id AND j.state='running') AS running,
+                   (SELECT a.actor FROM audit a WHERE a.case_id=c.id ORDER BY a.rowid LIMIT 1) AS owner
             FROM cases c JOIN snapshots s ON s.case_id=c.id AND s.version=c.version
-            ORDER BY (SELECT max(a.rowid) FROM audit a WHERE a.case_id=c.id) DESC
+            ORDER BY COALESCE(
+                (SELECT max(a.rowid) FROM audit a WHERE a.case_id=c.id AND a.action != 'Redacted report exported'),
+                (SELECT max(a.rowid) FROM audit a WHERE a.case_id=c.id)
+            ) DESC
         """)
         ).mappings()
         allowed = {
@@ -188,6 +199,8 @@ def cases(view="history"):
         }
         selected = []
         for row in rows:
+            if owner_filter is not None and row["owner"] != owner_filter:
+                continue
             item = summary(
                 json.loads(cipher.decrypt(row["body"])), bool(row["running"])
             )
@@ -231,7 +244,14 @@ def committed(cid, request_id):
 
 
 def save(
-    case, expected, actor, actions, request_id=None, verification_id=None, job=None
+    case,
+    expected,
+    actor,
+    actions,
+    request_id=None,
+    verification_id=None,
+    job=None,
+    portraits=None,
 ):
     with engine.begin() as db:
         if job:
@@ -255,6 +275,12 @@ def save(
             raise Stale()
         case["version"] = expected + 1
         insert_snapshot(db, case)
+        if job and portraits:
+            payload = cipher.encrypt(json.dumps(portraits, ensure_ascii=False).encode())
+            db.execute(
+                text("INSERT OR REPLACE INTO portraits VALUES (:c,:j,:p)"),
+                dict(c=case["id"], j=job, p=payload),
+            )
         for action in actions:
             audit(db, case["id"], case["version"], actor, action)
         if request_id:
@@ -264,6 +290,17 @@ def save(
             )
 
 
+def read_portraits(cid, jid):
+    with engine.connect() as db:
+        payload = db.execute(
+            text("SELECT body FROM portraits WHERE case_id=:c AND job_id=:j"),
+            dict(c=cid, j=str(jid)),
+        ).scalar()
+    if payload is None:
+        return None
+    return json.loads(cipher.decrypt(payload))
+
+
 def expire():
     days = max(1, int(os.getenv("SCREENING_RETENTION_DAYS", "30")))
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(
@@ -271,7 +308,14 @@ def expire():
     )
     with engine.begin() as db:
         db.exec_driver_sql("DELETE FROM sessions WHERE expires<=unixepoch()")
-        for table in ("jobs", "attempts", "snapshots", "audit", "verifications"):
+        for table in (
+            "portraits",
+            "jobs",
+            "attempts",
+            "snapshots",
+            "audit",
+            "verifications",
+        ):
             db.execute(
                 text(
                     f"DELETE FROM {table} WHERE case_id IN (SELECT id FROM cases WHERE created_at<:t)"

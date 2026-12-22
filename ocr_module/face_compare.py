@@ -325,8 +325,13 @@ class AdaFaceEmbedder:
         if onnx_path and onnx_path.is_file():
             import onnxruntime as ort  # type: ignore[import-not-found]
 
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 2
+            options.inter_op_num_threads = 1
             self._session = ort.InferenceSession(
-                str(onnx_path), providers=["CPUExecutionProvider"]
+                str(onnx_path),
+                sess_options=options,
+                providers=["CPUExecutionProvider"],
             )
             self._input_name = self._session.get_inputs()[0].name
             return
@@ -511,6 +516,32 @@ def _score_models(
         round(float(combined), 4),
         variant_used,
     )
+
+
+def _resolve_thresholds(
+    cfg: dict[str, Any],
+    active_models: list[str] | tuple[str, ...] | set[str],
+) -> tuple[float, float, float, str, str]:
+    """Select (T_high, T_low, margin, model_key, source) matching loaded embedders."""
+    model_key = "+".join(sorted(active_models))
+    base_thr = cfg.get("thresholds") or {}
+    by_model = cfg.get("thresholds_by_model")
+    entry = by_model.get(model_key) if isinstance(by_model, dict) and model_key else None
+    if isinstance(entry, dict) and "T_high" in entry and "T_low" in entry:
+        thr = entry
+        source = "thresholds_by_model"
+    else:
+        thr = base_thr
+        source = "thresholds"
+    t_high = float(thr.get("T_high", base_thr.get("T_high", 0.45)))
+    t_low = float(thr.get("T_low", base_thr.get("T_low", 0.25)))
+    margin = float(
+        thr.get(
+            "uncertain_margin_low_quality",
+            base_thr.get("uncertain_margin_low_quality", 0.1),
+        )
+    )
+    return t_high, t_low, margin, model_key, source
 
 
 def _decide_status(
@@ -701,10 +732,8 @@ def compare_faces(
         s_ada, s_arc, combined, variant_used = r_ada, r_arc, r_comb, r_var
         quality_flags.append("RESTORATION_APPLIED")
 
-    # Step 7: Decision logic with configurable T_high/T_low and low-quality band widening.
-    t_high = float(thr_cfg.get("T_high", 0.45))
-    t_low = float(thr_cfg.get("T_low", 0.25))
-    margin = float(thr_cfg.get("uncertain_margin_low_quality", 0.1))
+    # Step 7: Decision logic with model-matched T_high/T_low and low-quality band widening.
+    t_high, t_low, margin, model_key, thr_source = _resolve_thresholds(cfg, list(embedders.keys()))
     status, eff_high, eff_low = _decide_status(
         combined, t_high, t_low, margin, bool(qr_quality["low_quality"])
     )
@@ -719,6 +748,8 @@ def compare_faces(
         "combined": combined,
         "status": status,
         "abstention_reason": None,
+        "model_key": model_key,
+        "thresholds_source": thr_source,
         "quality_flags": quality_flags,
         "variant_used": variant_used,
         "quality": {"qr": qr_quality, "card": card_quality},
@@ -885,9 +916,7 @@ def compare_face_pair(
     if low_q:
         quality_flags.append("LOW_QR_QUALITY")
 
-    t_high = float(thr_cfg.get("T_high", 0.45))
-    t_low = float(thr_cfg.get("T_low", 0.25))
-    margin = float(thr_cfg.get("uncertain_margin_low_quality", 0.1))
+    t_high, t_low, margin, model_key, thr_source = _resolve_thresholds(cfg, list(embedders.keys()))
     status, eff_high, eff_low = _decide_status(combined, t_high, t_low, margin, low_q)
     if aligned_a.used_fallback or aligned_b.used_fallback:
         status = "UNCERTAIN"
@@ -899,6 +928,8 @@ def compare_face_pair(
         "combined": combined,
         "status": status,
         "abstention_reason": None,
+        "model_key": model_key,
+        "thresholds_source": thr_source,
         "exact": False,
         "quality_flags": quality_flags,
         "thresholds_used": {"T_high": round(eff_high, 4), "T_low": round(eff_low, 4)},

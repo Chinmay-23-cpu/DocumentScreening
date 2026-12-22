@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Check, Layer } from "./api";
+import type { Check, Comparison, Layer, ReviewValues } from "./api";
 import { Icon } from "./Icon";
 import { t as tr } from "./Preferences";
 
@@ -42,6 +42,302 @@ export function edits(checks: Check[]) {
 }
 export type Edit = ReturnType<typeof edits>[number];
 
+export type CardMarkDetail = {
+  label: string;
+  value: string;
+  alert?: boolean;
+};
+
+export type CardMark = {
+  box: number[];
+  number?: number;
+  kind?: "finding" | "qr" | "portrait";
+  badge?: string;
+  label?: string;
+  meta?: string;
+  originalValue?: string;
+  originalSource?: "reference" | "qr";
+  details?: CardMarkDetail[];
+  tone?: "alert" | "warn" | "good" | "info";
+};
+
+export type OriginalInfo = {
+  text: string;
+  source: "reference" | "qr";
+};
+
+export type RectBox = { x: number; y: number; w: number; h: number };
+
+export type CalloutLayout = {
+  callout: RectBox;
+  sx: number;
+  sy: number;
+  tx: number;
+  ty: number;
+  headPoints: [number, number][];
+  lineEndX: number;
+  lineEndY: number;
+};
+
+export function arrowHeadPoints(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  headLen: number,
+  headHalfW: number,
+): { headPoints: [number, number][]; lineEndX: number; lineEndY: number } {
+  const dx = tx - sx;
+  const dy = ty - sy;
+  const dist = Math.hypot(dx, dy);
+  const ux = dist > 0.001 ? dx / dist : 0;
+  const uy = dist > 0.001 ? dy / dist : 1;
+  const nx = -uy;
+  const ny = ux;
+  return {
+    lineEndX: tx - ux * headLen * 0.78,
+    lineEndY: ty - uy * headLen * 0.78,
+    headPoints: [
+      [tx, ty],
+      [tx - ux * headLen + nx * headHalfW, ty - uy * headLen + ny * headHalfW],
+      [tx - ux * headLen - nx * headHalfW, ty - uy * headLen - ny * headHalfW],
+    ],
+  };
+}
+
+export function boxesOverlap(a: number[], b: number[]) {
+  return a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+}
+
+export function truncateLabel(text: string, max = 28) {
+  const clean = text.trim();
+  return clean.length > max ? clean.slice(0, max - 1).trimEnd() + "…" : clean;
+}
+
+export function originalPrefix(source?: "reference" | "qr") {
+  return source === "qr" ? "QR" : "Original";
+}
+
+export function originalForChange(
+  change: Edit,
+  values?: ReviewValues,
+  comparison?: Comparison[],
+): OriginalInfo | undefined {
+  if (change.key === "qr") {
+    const mismatches = (comparison || []).filter((row) => row.outcome === "MISMATCH");
+    const parts: string[] = [];
+    if (mismatches.length) {
+      parts.push(`Mismatch: ${mismatches.map((row) => row.label).join(", ")}`);
+    } else if (values) {
+      for (const [key, label] of [
+        ["name", "Name"],
+        ["dob", "DOB"],
+        ["dob_or_doi", "DOB"],
+        ["pan", "PAN"],
+        ["last4", "ID"],
+      ] as const) {
+        const q = values[key]?.qr;
+        if (q) {
+          parts.push(`${label} ${q}`);
+          if (parts.length >= 2) break;
+        }
+      }
+    }
+    if (change.portrait_conflict) {
+      parts.push("QR portrait mismatch");
+    }
+    if (parts.length) {
+      return { text: parts.join(" · "), source: "qr" };
+    }
+    return undefined;
+  }
+  if (!values) return undefined;
+  const keysByField: Record<string, string[]> = {
+    name: ["name", "name_other"],
+    dob: ["dob", "dob_or_doi", "dob_other"],
+    gender: ["gender", "gender_other"],
+    last4: ["last4", "last4_other"],
+    pan: ["pan"],
+    parent_name: ["parent_name"],
+    address: ["pincode"],
+  };
+  if (change.key === "details") {
+    const overlapping = (comparison || []).filter(
+      (row) => row.side === change.side && row.region && boxesOverlap(change.box, row.region),
+    );
+    const candidates = overlapping.length
+      ? overlapping.map((row) => row.key)
+      : ["name", "dob", "gender"];
+    const parts: string[] = [];
+    let usedRef = false;
+    let usedQr = false;
+    for (const key of candidates) {
+      const pair = values[key];
+      if (pair?.reference && (overlapping.length || pair.reference !== pair.ocr)) {
+        parts.push(pair.reference);
+        usedRef = true;
+      } else if (pair?.qr && (overlapping.length || pair.qr !== pair.ocr)) {
+        parts.push(pair.qr);
+        usedQr = true;
+      }
+    }
+    if (parts.length) {
+      return {
+        text: [...new Set(parts)].join(" · "),
+        source: usedQr && !usedRef ? "qr" : "reference",
+      };
+    }
+    return undefined;
+  }
+  const candidates = keysByField[change.key] || [];
+  for (const key of candidates) {
+    const pair = values[key];
+    if (pair?.reference) {
+      return {
+        text: change.key === "address" ? `PIN ${pair.reference}` : pair.reference,
+        source: "reference",
+      };
+    }
+  }
+  for (const key of candidates) {
+    const pair = values[key];
+    if (pair?.qr) {
+      return {
+        text: change.key === "address" ? `PIN ${pair.qr}` : pair.qr,
+        source: "qr",
+      };
+    }
+  }
+  return undefined;
+}
+
+function overlapArea(a: RectBox, b: RectBox) {
+  const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  return ix * iy;
+}
+
+const clampVal = (v: number, lo: number, hi: number) =>
+  hi < lo ? lo : Math.max(lo, Math.min(hi, v));
+
+export function placeCallout(
+  box: number[],
+  cw: number,
+  ch: number,
+  bounds: RectBox,
+  u: number,
+  avoidBoxes: RectBox[],
+  avoidCallouts: RectBox[],
+): CalloutLayout {
+  const [l, t, r, b] = box;
+  const bcx = (l + r) / 2;
+  const bcy = (t + b) / 2;
+  const minX = bounds.x;
+  const minY = bounds.y;
+  const maxX = bounds.x + bounds.w - cw;
+  const maxY = bounds.y + bounds.h - ch;
+  const cornerPad = Math.min(10 * u, cw * 0.25);
+  const cornerPadY = Math.min(6 * u, ch * 0.25);
+
+  const computeArrow = (rect: RectBox): CalloutLayout => {
+    let sx = rect.x + rect.w / 2;
+    let sy = rect.y + rect.h / 2;
+    let tx = bcx;
+    let ty = bcy;
+    if (rect.y + rect.h <= t) {
+      sy = rect.y + rect.h;
+      sx = clampVal(bcx, rect.x + cornerPad, rect.x + rect.w - cornerPad);
+      tx = clampVal(sx, l, r);
+      ty = t - 1.5 * u;
+    } else if (rect.y >= b) {
+      sy = rect.y;
+      sx = clampVal(bcx, rect.x + cornerPad, rect.x + rect.w - cornerPad);
+      tx = clampVal(sx, l, r);
+      ty = b + 1.5 * u;
+    } else if (rect.x >= r) {
+      sx = rect.x;
+      sy = clampVal(bcy, rect.y + cornerPadY, rect.y + rect.h - cornerPadY);
+      tx = r + 1.5 * u;
+      ty = clampVal(sy, t, b);
+    } else if (rect.x + rect.w <= l) {
+      sx = rect.x + rect.w;
+      sy = clampVal(bcy, rect.y + cornerPadY, rect.y + rect.h - cornerPadY);
+      tx = l - 1.5 * u;
+      ty = clampVal(sy, t, b);
+    } else {
+      sy = rect.y + rect.h;
+      tx = clampVal(sx, l, r);
+      ty = t;
+    }
+    const dx = tx - sx;
+    const dy = ty - sy;
+    const dist = Math.hypot(dx, dy);
+    const headLen = Math.min(11 * u, Math.max(4 * u, dist * 0.6));
+    const headHalfW = Math.min(3.2 * u, headLen * 0.34);
+    const { lineEndX, lineEndY, headPoints } = arrowHeadPoints(
+      sx,
+      sy,
+      tx,
+      ty,
+      headLen,
+      headHalfW,
+    );
+    return {
+      callout: rect,
+      sx,
+      sy,
+      tx,
+      ty,
+      lineEndX,
+      lineEndY,
+      headPoints,
+    };
+  };
+
+  let best: CalloutLayout | undefined;
+  let bestScore = Infinity;
+  for (const gap of [22 * u, 13 * u]) {
+    const candidates: { x: number; y: number; bias: number }[] = [
+      { x: bcx - cw / 2, y: t - ch - gap, bias: 0 },
+      { x: l, y: t - ch - gap, bias: 2 },
+      { x: r - cw, y: t - ch - gap, bias: 2 },
+      { x: bcx - cw / 2, y: b + gap, bias: 4 },
+      { x: l, y: b + gap, bias: 6 },
+      { x: r - cw, y: b + gap, bias: 6 },
+      { x: r + gap, y: bcy - ch / 2, bias: 8 },
+      { x: l - cw - gap, y: bcy - ch / 2, bias: 8 },
+      { x: r + gap, y: t, bias: 10 },
+      { x: l - cw - gap, y: t, bias: 10 },
+      { x: r + gap, y: b - ch, bias: 10 },
+      { x: l - cw - gap, y: b - ch, bias: 10 },
+    ];
+    for (const c of candidates) {
+      const rect: RectBox = {
+        x: clampVal(c.x, minX, maxX),
+        y: clampVal(c.y, minY, maxY),
+        w: cw,
+        h: ch,
+      };
+      const boxOverlap = avoidBoxes.reduce((sum, other) => sum + overlapArea(rect, other), 0);
+      const calloutOverlap = avoidCallouts.reduce((sum, other) => sum + overlapArea(rect, other), 0);
+      const layout = computeArrow(rect);
+      const dist = Math.hypot(layout.tx - layout.sx, layout.ty - layout.sy);
+      const shortPenalty = dist < 11 * u ? (11 * u - dist) * 60 : 0;
+      const score =
+        boxOverlap * 100 +
+        calloutOverlap * 80 +
+        shortPenalty +
+        c.bias * u +
+        dist * 0.12;
+      if (score < bestScore) {
+        bestScore = score;
+        best = layout;
+      }
+    }
+  }
+  return best || computeArrow({ x: clampVal(l, minX, maxX), y: clampVal(t - ch - 18 * u, minY, maxY), w: cw, h: ch });
+}
+
 type ViewMode =
   | "annotated"
   | "compare"
@@ -59,6 +355,8 @@ export function TamperOverlay({
   layers,
   select,
   selected,
+  values,
+  comparison,
 }: {
   items: Edit[];
   front?: string;
@@ -66,6 +364,8 @@ export function TamperOverlay({
   layers: Layer[];
   select: (i: number) => void;
   selected: number;
+  values?: ReviewValues;
+  comparison?: Comparison[];
 }) {
   const [zoom, setZoom] = useState(false);
   const [mode, setMode] = useState<ViewMode>("annotated");
@@ -120,13 +420,35 @@ export function TamperOverlay({
     Math.min(h, b - t + 2 * pad),
   ].join(" ");
   const u = w / 640;
-  const mid = (l + r) / 2;
   const centerY = (t + b) / 2;
   const fromAbove = centerY < h * 0.56;
-  const target = fromAbove ? t : b;
-  const start = fromAbove ? -16 * u : h + 16 * u;
-  const dy = fromAbove ? 1 : -1;
   const severity = (item.severity || "high").toLowerCase();
+  const activeOriginal = originalForChange(item, values, comparison);
+  const sideItems = items.filter((x) => x.side === side);
+  const placedAnnotations = (() => {
+    const avoidBoxes: RectBox[] = sideItems.map((x) => ({
+      x: x.box[0],
+      y: x.box[1],
+      w: x.box[2] - x.box[0],
+      h: x.box[3] - x.box[1],
+    }));
+    const avoidCallouts: RectBox[] = [];
+    const bounds: RectBox = { x: -22 * u, y: -24 * u, w: w + 44 * u, h: h + 48 * u };
+    return sideItems.map((x) => {
+      const orig = originalForChange(x, values, comparison);
+      const badgeText = `#${x.number}`;
+      const bodyText = orig
+        ? `${originalPrefix(orig.source)}: ${truncateLabel(orig.text, 26)}`
+        : x.label;
+      const badgeW = Math.max(22 * u, (badgeText.length * 6.5 + 9) * u);
+      const bodyW = Math.max(36 * u, (bodyText.length * 6.2 + 14) * u);
+      const cw = Math.min(w * 0.78, badgeW + bodyW + 6 * u);
+      const ch = 20 * u;
+      const layout = placeCallout(x.box, cw, ch, bounds, u, avoidBoxes, avoidCallouts);
+      avoidCallouts.push(layout.callout);
+      return { item: x, orig, badgeText, bodyText, badgeW, layout };
+    });
+  })();
 
   const headingAction =
     item.action === "Removed"
@@ -297,6 +619,12 @@ export function TamperOverlay({
 
                 </div>
               </div>
+              {activeOriginal && (
+                <div className="callout-original">
+                  <small>{originalPrefix(activeOriginal.source)} value:</small>{" "}
+                  <strong>{activeOriginal.text}</strong>
+                </div>
+              )}
               <span>{item.explanation}</span>
               {item.methods && item.methods.length > 0 && (
                 <div className="method-tags">
@@ -338,74 +666,116 @@ export function TamperOverlay({
                 </text>
               )}
               {!rasterMode &&
-                items
-                  .filter((x) => x.side === side)
-                  .map((x) => {
-                    const [a, b0, c, d] = x.box;
-                    const active = item.number === x.number;
-                    // Place badge pill above box (or below if near top edge), clamped horizontally.
-                    const bw = 28 * u;
-                    const bh = 20 * u;
-                    const bx = Math.max(bw / 2, Math.min(w - bw / 2, a + bw / 2));
-                    const by =
-                      b0 > bh + 4 * u
-                        ? b0 - bh / 2 - 2 * u
-                        : d + bh + 4 * u < h
-                          ? d + bh / 2 + 2 * u
-                          : b0 + bh / 2 + 2 * u;
-                    return (
-                      <g
-                        key={x.number}
-                        onClick={() => {
-                          select(x.number - 1);
-                          setZoom(true);
-                        }}
-                        className={"annotation" + (active ? " active" : "")}
+                placedAnnotations.map(({ item: x }) => {
+                  const [a, b0, c, d] = x.box;
+                  const active = item.number === x.number;
+                  return (
+                    <g
+                      key={"box-" + x.number}
+                      onClick={() => {
+                        select(x.number - 1);
+                        setZoom(true);
+                      }}
+                      className={"annotation" + (active ? " active" : "")}
+                    >
+                      <rect
+                        x={a}
+                        y={b0}
+                        width={c - a}
+                        height={d - b0}
+                        fill="#ffc067"
+                        fillOpacity={active ? 0.28 : 0.14}
+                        stroke={active ? "#ffc067" : "#f6cf94"}
+                        strokeWidth={u * (active ? 3.8 : 2.2)}
+                        strokeDasharray={9 * u + " " + 5 * u}
+                      />
+                    </g>
+                  );
+                })}
+              {!rasterMode &&
+                placedAnnotations.map(({ item: x, badgeText, bodyText, badgeW, layout }) => {
+                  const active = item.number === x.number;
+                  const { callout, sx, sy, lineEndX, lineEndY, headPoints } = layout;
+                  const accent = active ? "#ffc067" : "#f6cf94";
+                  const pointsStr = headPoints.map((pt) => pt.join(",")).join(" ");
+                  const textX = callout.x + badgeW + 6 * u;
+                  const textY = callout.y + callout.h / 2 + 3.4 * u;
+                  return (
+                    <g
+                      key={"callout-" + x.number}
+                      onClick={() => {
+                        select(x.number - 1);
+                        setZoom(true);
+                      }}
+                      className={"annotation" + (active ? " active" : "")}
+                    >
+                      <line
+                        x1={sx}
+                        y1={sy}
+                        x2={lineEndX}
+                        y2={lineEndY}
+                        stroke="#041321"
+                        strokeWidth={u * 4.2}
+                        strokeLinecap="round"
+                      />
+                      <line
+                        x1={sx}
+                        y1={sy}
+                        x2={lineEndX}
+                        y2={lineEndY}
+                        stroke={accent}
+                        strokeWidth={u * (active ? 2.4 : 1.8)}
+                        strokeLinecap="round"
+                      />
+                      <polygon
+                        points={pointsStr}
+                        fill={accent}
+                        stroke="#041321"
+                        strokeWidth={u * 0.9}
+                        strokeLinejoin="round"
+                      />
+                      <rect
+                        x={callout.x}
+                        y={callout.y}
+                        width={callout.w}
+                        height={callout.h}
+                        rx={4 * u}
+                        fill={active ? "#071628" : "#0b2236"}
+                        fillOpacity={0.94}
+                        stroke={accent}
+                        strokeWidth={u * (active ? 1.8 : 1.2)}
+                      />
+                      <rect
+                        x={callout.x + 1.5 * u}
+                        y={callout.y + 1.5 * u}
+                        width={badgeW}
+                        height={callout.h - 3 * u}
+                        rx={3 * u}
+                        fill={active ? "#c81e2f" : "#905410"}
+                      />
+                      <text
+                        x={callout.x + 1.5 * u + badgeW / 2}
+                        y={textY}
+                        fill="#fff"
+                        textAnchor="middle"
+                        fontSize={10 * u}
+                        fontWeight="bold"
                       >
-                        <rect
-                          x={a}
-                          y={b0}
-                          width={c - a}
-                          height={d - b0}
-                          fill="#ffc067"
-                          fillOpacity={active ? 0.28 : 0.14}
-                          stroke={active ? "#ffc067" : "#f6cf94"}
-                          strokeWidth={u * (active ? 4 : 2.2)}
-                          strokeDasharray={9 * u + " " + 5 * u}
-                        />
-                        <rect
-                          x={bx - bw / 2}
-                          y={by - bh / 2}
-                          width={bw}
-                          height={bh}
-                          rx={4 * u}
-                          fill={active ? "#905410" : "#ffdfad"}
-                          stroke={active ? "#fff" : "#905410"}
-                          strokeWidth={u * 1}
-                        />
-                        <text
-                          x={bx}
-                          y={by + 4 * u}
-                          fill={active ? "#fff" : "#35210d"}
-                          textAnchor="middle"
-                          fontSize={12 * u}
-                          fontWeight="bold"
-                        >
-                          #{x.number}
-                        </text>
-                      </g>
-                    );
-                  })}
-              {!rasterMode && (
-                <path
-                  d={`M ${w / 2} ${fromAbove ? -30 * u : h + 30 * u} L ${mid} ${start} V ${target - dy * 4 * u} m ${-8 * u} ${-dy * 10 * u} l ${8 * u} ${dy * 10 * u} l ${8 * u} ${-dy * 10 * u}`}
-                  fill="none"
-                  stroke="#ffc067"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={3.2 * u}
-                />
-              )}
+                        {badgeText}
+                      </text>
+                      <text
+                        x={textX}
+                        y={textY}
+                        fill="#fff"
+                        textAnchor="start"
+                        fontSize={9.6 * u}
+                        fontWeight={active ? "600" : "500"}
+                      >
+                        {bodyText}
+                      </text>
+                    </g>
+                  );
+                })}
             </svg>
           </>
         )}

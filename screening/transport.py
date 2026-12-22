@@ -232,3 +232,85 @@ def run_worker(
             return json.loads(out.splitlines()[-1])
         except (ValueError, IndexError):
             raise RuntimeError("Invalid worker response.") from None
+
+
+def run_reference_text_worker(
+    python,
+    ref_front,
+    ref_back,
+    kind,
+    checkpoint=lambda: None,
+):
+    """Extract allowlisted original text fields from matched reference sides."""
+    if not python.is_file() or (not ref_front and not ref_back):
+        return {}
+    with tempfile.TemporaryDirectory(prefix="forgecatch-ref-") as folder:
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("SCREENING_", "FORGECATCH_"))
+        }
+        env.update(
+            TMPDIR=folder,
+            TEMP=folder,
+            TMP=folder,
+            OMP_NUM_THREADS="2",
+            MKL_NUM_THREADS="2",
+            OPENBLAS_NUM_THREADS="2",
+            OPENCV_IO_MAX_IMAGE_PIXELS="20000000",
+            OCR_ALLOW_MODEL_DOWNLOAD="0",
+            DISABLE_MODEL_SOURCE_CHECK="True",
+            HF_HUB_OFFLINE="1",
+        )
+        cmd = [
+            str(python),
+            "-m",
+            "ocr_module.bridge",
+            "--pipe",
+            "--ref-text-only",
+            "--doc-type",
+            kind,
+        ]
+        proc = subprocess.Popen(
+            cmd,
+            cwd=ROOT,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=os.name != "nt",
+        )
+        deadline = time.monotonic() + 60
+        data = _encode_chunks([ref_front or b"", ref_back or b""])
+        with ThreadPoolExecutor(max_workers=1) as io:
+            output = io.submit(proc.communicate, data)
+            try:
+                while True:
+                    checkpoint()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("Reference OCR timed out.")
+                    if wait([output], timeout=min(remaining, 0.25)).done:
+                        out, _ = output.result()
+                        break
+            finally:
+                if not output.done():
+                    if os.name == "nt":
+                        subprocess.run(
+                            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                            capture_output=True,
+                        )
+                    else:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+        if proc.returncode or not out:
+            return {}
+        try:
+            payload = json.loads(out.splitlines()[-1])
+        except (ValueError, IndexError):
+            return {}
+        values = payload.get("reference_values")
+        return values if isinstance(values, dict) else {}
+

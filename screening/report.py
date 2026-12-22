@@ -176,6 +176,8 @@ def portrait_section(checks, *, reference_review_only=False):
             if face.get("calibrated")
             else "Provisional · flagged for mismatch"
             if face_check["status"] == "FAIL"
+            else "Provisional · threshold met (uncalibrated)"
+            if face_check["status"] == "PASS"
             else "Provisional · manual comparison",
         ))
     pair_rows = "".join(

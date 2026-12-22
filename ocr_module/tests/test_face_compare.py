@@ -271,3 +271,221 @@ def test_portrait_preview_can_show_both_crops_without_a_score(monkeypatch):
     assert result["ocr"].startswith("data:image/jpeg;base64,")
     assert result["qr"].startswith("data:image/jpeg;base64,")
     assert result["ocr_source"] == "Detected portrait area"
+
+
+def test_resolve_thresholds_prefers_model_key_with_fallback() -> None:
+    from ocr_module.face_compare import _resolve_thresholds
+
+    cfg = {
+        "thresholds": {"T_high": 0.45, "T_low": 0.25, "uncertain_margin_low_quality": 0.1},
+        "thresholds_by_model": {
+            "adaface+arcface": {"T_high": 0.58, "T_low": 0.34, "uncertain_margin_low_quality": 0.08},
+            "arcface": {"T_high": 0.52, "T_low": 0.30},
+        },
+    }
+    assert _resolve_thresholds(cfg, ["arcface", "adaface"]) == (
+        0.58,
+        0.34,
+        0.08,
+        "adaface+arcface",
+        "thresholds_by_model",
+    )
+    assert _resolve_thresholds(cfg, ["arcface"]) == (
+        0.52,
+        0.30,
+        0.1,
+        "arcface",
+        "thresholds_by_model",
+    )
+    assert _resolve_thresholds(cfg, ["adaface"]) == (
+        0.45,
+        0.25,
+        0.1,
+        "adaface",
+        "thresholds",
+    )
+
+
+def test_calibrate_manifest_grouping_dry_run_apply_gate_and_privacy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from ocr_module import calibrate_faces as cf
+    from ocr_module.pan_qr_adapter import PanQrResult
+
+    dataset = tmp_path / "ds"
+    dataset.mkdir()
+    p1_front = _make_textured_face((220, 160, 120), (40, 120, 210), 160, 140)
+    p2_front = _make_textured_face((30, 200, 40), (240, 40, 30), 160, 140)
+    for name, img in [
+        ("p1_f1.png", p1_front),
+        ("p1_f2.png", p1_front),
+        ("p1_b1.png", p1_front),
+        ("p2_f1.png", p2_front),
+        ("p2_b1.png", p2_front),
+        ("p1_swap.png", p2_front),
+        ("pan_p1.png", p1_front),
+    ]:
+        cv2.imwrite(str(dataset / name), img)
+
+    manifest = dataset / "manifest.csv"
+    manifest.write_text(
+        "\n".join([
+            "photo_id,document,label,filename_person,reference_person,image_path,reference_path,reference_rotation_degrees,reason,source_batch,source_photo_id,source_file",
+            "id1,aadhaar_front,genuine,ALICE_SECRET,ALICE_SECRET,p1_f1.png,p1_f1.png,0,,b1,s1,f1",
+            "id2,aadhaar_front,genuine,ALICE_SECRET,ALICE_SECRET,p1_f2.png,p1_f1.png,0,,b1,s2,f2",
+            "id3,aadhaar_back,genuine,ALICE_SECRET,ALICE_SECRET,p1_b1.png,p1_b1.png,0,,b1,s3,f3",
+            "id4,aadhaar_front,genuine,BOB_SECRET,BOB_SECRET,p2_f1.png,p2_f1.png,0,,b1,s4,f4",
+            "id5,aadhaar_back,genuine,BOB_SECRET,BOB_SECRET,p2_b1.png,p2_b1.png,0,,b1,s5,f5",
+            "id6,aadhaar_front,tampered,ALICE_SECRET,ALICE_SECRET,p1_swap.png,p1_f1.png,0,Personal details and photograph are mismatched,b1,s6,f6",
+            "id7,pan,genuine,ALICE_SECRET,ALICE_SECRET,pan_p1.png,pan_p1.png,0,,b1,s7,f7",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    cfg_path = tmp_path / "config.json"
+    cfg_orig = json.dumps(_base_config() | {"calibration": {"calibrated": False}}, indent=2) + "\n"
+    cfg_path.write_text(cfg_orig, encoding="utf-8")
+
+    # Mock Aadhaar and PAN QR decoders cleanly without external tools.
+    monkeypatch.setattr(cf, "detect_and_decode_qr", lambda img: "mock_qr")
+    monkeypatch.setattr(cf, "extract_secure_qr_photo", lambda _raw: cv2.resize(p1_front, (44, 52)))
+
+    ok, pan_png = cv2.imencode(".png", cv2.resize(p1_front, (48, 56)))
+    assert ok
+    monkeypatch.setattr(
+        cf.pan_qr_adapter,
+        "decode",
+        lambda _img, debug_qr=False: PanQrResult(status="OK", version="v2", photo_bytes=pan_png.tobytes()),
+    )
+
+    # Override Aadhaar QR photo for BOB_SECRET back image so genuine/impostor separate.
+    def _fake_extract_qr(front, back, *, doc_type="auto", same_image=False):
+        if doc_type == "pan":
+            return cv2.resize(p1_front, (48, 56)), None
+        mean_g = float(back[:, :, 1].mean())
+        return cv2.resize(p2_front if mean_g > 180 else p1_front, (44, 52)), None
+
+    monkeypatch.setattr(cf, "_extract_qr_photo", _fake_extract_qr)
+
+    det = _FakeDetector(card_ok=True, qr_ok=True, qr_conf=0.92, qr_px=44)
+    embs = {"adaface": _MeanColorEmbedder("adaface"), "arcface": _MeanColorEmbedder("arcface")}
+    out_dir = tmp_path / "out"
+
+    # Dry-run must not modify config.json and must not leak raw person names/paths.
+    report = cf.calibrate(
+        manifest_path=manifest,
+        dataset_root=dataset,
+        config_path=cfg_path,
+        out_dir=out_dir,
+        modes=("card_to_qr", "card_to_card"),
+        sweep_weights=(0.0, 0.6, 1.0),
+        apply=False,
+        detector=det,
+        embedders=embs,
+    )
+    assert cfg_path.read_text(encoding="utf-8") == cfg_orig
+    assert report["applied"] is False
+    assert report["dataset"]["unique_identities"] == 2
+    assert report["dataset"]["valid_swapped_attacks"] == 1
+    assert report["modes"]["card_to_qr"]["by_model"]["adaface+arcface"]["resolvable"] is False
+    assert report["modes"]["card_to_qr"]["by_doc_type"]["pan"]["status"] in ("insufficient_pairs", "ok")
+    assert len(report["weight_sweep"]) == 3
+    report_text = (out_dir / "calibration_report.json").read_text(encoding="utf-8")
+    assert "ALICE_SECRET" not in report_text
+    assert "BOB_SECRET" not in report_text
+    assert "p1_f1.png" not in report_text
+    assert (out_dir / "histograms.png").is_file()
+    assert (out_dir / "roc_curve.png").is_file()
+
+    # --apply must refuse below min_identities.
+    with pytest.raises(RuntimeError, match="Refusing to apply"):
+        cf.calibrate(
+            manifest_path=manifest,
+            dataset_root=dataset,
+            config_path=cfg_path,
+            out_dir=out_dir,
+            min_identities=20,
+            apply=True,
+            detector=det,
+            embedders=embs,
+        )
+    assert cfg_path.read_text(encoding="utf-8") == cfg_orig
+
+    # --apply succeeds when min_identities gate is met and populates thresholds_by_model.
+    applied = cf.calibrate(
+        manifest_path=manifest,
+        dataset_root=dataset,
+        config_path=cfg_path,
+        out_dir=out_dir,
+        min_identities=2,
+        apply=True,
+        detector=det,
+        embedders=embs,
+    )
+    assert applied["applied"] is True
+    updated = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert updated["calibration"]["calibrated"] is True
+    assert set(updated["thresholds_by_model"].keys()) == {"adaface", "arcface", "adaface+arcface"}
+    assert list(tmp_path.glob("config.json.bak.*"))
+
+
+def test_evidence_calibrated_requires_matching_model_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ocr_module import evidence, face_compare
+
+    monkeypatch.setattr(
+        face_compare,
+        "load_face_config",
+        lambda: {
+            "calibration": {"calibrated": True},
+            "thresholds_by_model": {
+                "adaface+arcface": {"T_high": 0.55, "T_low": 0.30, "calibrated": True}
+            },
+        },
+    )
+    res_arc_only = evidence.minimize({
+        "doc_type": "PAN",
+        "photo": {"face_match": {"combined": 0.8, "score_arcface": 0.8, "score_adaface": None, "model_key": "arcface"}},
+    })
+    assert res_arc_only["face"]["calibrated"] is False
+    assert res_arc_only["face"]["model_key"] == "arcface"
+
+    res_ensemble = evidence.minimize({
+        "doc_type": "PAN",
+        "photo": {
+            "face_match": {
+                "combined": 0.8,
+                "score_arcface": 0.8,
+                "score_adaface": 0.8,
+                "model_key": "adaface+arcface",
+            }
+        },
+    })
+    assert res_ensemble["face"]["calibrated"] is True
+
+
+def test_extract_qr_photo_pan_branch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ocr_module import calibrate_faces as cf
+    from ocr_module.pan_qr_adapter import PanQrResult
+
+    sample = _make_textured_face((200, 170, 150), (50, 100, 180), 60, 48)
+    ok, png = cv2.imencode(".png", sample)
+    assert ok
+    monkeypatch.setattr(
+        cf.pan_qr_adapter,
+        "decode",
+        lambda _img, debug_qr=False: PanQrResult(status="OK", version="v2", photo_bytes=png.tobytes()),
+    )
+    img, err = cf._extract_qr_photo(sample, sample, doc_type="pan", same_image=True)
+    assert err is None
+    assert img is not None and img.shape[:2] == (60, 48)
+
+    monkeypatch.setattr(
+        cf.pan_qr_adapter,
+        "decode",
+        lambda _img, debug_qr=False: PanQrResult(status="QR_NOT_FOUND", version=None, photo_bytes=None),
+    )
+    missing, err2 = cf._extract_qr_photo(sample, sample, doc_type="pan", same_image=True)
+    assert missing is None and err2 == "NO_QR"
+
+

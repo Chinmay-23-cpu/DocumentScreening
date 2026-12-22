@@ -277,17 +277,35 @@ def queue(
     limit: int = 100,
     user=Depends(actor),
 ):
+    needle = q.lower()
+    verdict_aliases = {
+        "REFERENCE_MATCH": "local match",
+        "DISCREPANCY_DETECTED": "rejected",
+    }
     rows = [
         c
-        for c in storage.cases(view)
-        if q.lower()
+        for c in storage.cases(view, owner_filter=None if user == "admin" else user)
+        if not needle
+        or needle
         in " ".join(
-            str(c.get(k) or "")
-            for k in ("id", "status", "kind", "verdict", "masked_reference")
+            [
+                *(
+                    str(c.get(k) or "")
+                    for k in (
+                        "id",
+                        "status",
+                        "kind",
+                        "verdict",
+                        "masked_reference",
+                        "basis",
+                        "primary_discard_reason",
+                    )
+                ),
+                verdict_aliases.get(c.get("verdict") or "", ""),
+            ]
         )
         .replace("_", " ")
         .lower()
-        and (user == "admin" or storage.owner(c["id"]) == user)
     ]
     start = max(0, offset)
     return rows[start : start + max(1, min(limit, 100))]

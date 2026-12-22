@@ -5,11 +5,9 @@ import {
   api,
   type Case,
   type Job,
-  type Layer,
-  type ReviewValues,
   type Reading,
 } from "./api";
-import { CardViewer, PipelineView } from "./PipelineView";
+import { CardViewer, PipelineView, useReadingPreview } from "./PipelineView";
 import { t } from "./Preferences";
 import "./inspection.css";
 
@@ -154,9 +152,7 @@ export function Intake(props: Props) {
   const [job, setJob] = useState<Job | undefined>(
     c?.jobs?.find((j) => j.state === "running"),
   );
-  const [layers, setLayers] = useState<Layer[]>([]);
-  const [values, setValues] = useState<ReviewValues>();
-  const [live, setLive] = useState("");
+  const preview = useReadingPreview(c?.id, !job ? reading?.id : undefined, Boolean(reading && c?.id && !job));
   const [precheck, setPrecheck] = useState<PrecheckResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [previewSide, setPreviewSide] = useState("front");
@@ -258,19 +254,6 @@ export function Intake(props: Props) {
       clearTimeout(timer);
     };
   }, [base]);
-  useEffect(() => {
-    if (!reading || !c?.id || job) return;
-    const controller = new AbortController();
-    api<{ layers: Layer[]; values: ReviewValues }>(
-      "/cases/" + c.id + "/jobs/" + reading.id + "/preview", "GET", undefined, controller.signal,
-    ).then((preview) => {
-      if (controller.signal.aborted) return;
-      setLayers(preview.layers);
-      setValues(Object.keys(preview.values).length ? preview.values : undefined);
-      setLive(reading.id);
-    }).catch(() => {});
-    return () => controller.abort();
-  }, [reading?.id, c?.id, job?.id]);
   function choose(i: number, list?: FileList) {
     if (busy) return;
     setProblem("");
@@ -340,9 +323,6 @@ export function Intake(props: Props) {
   function add(r?: Reading) {
     setRetry(r?.id);
     setReading(undefined);
-    setLayers([]);
-    setValues(undefined);
-    setLive("");
     setProblem("");
     setPrecheck(null);
     setFiles([]);
@@ -360,13 +340,8 @@ export function Intake(props: Props) {
       </>
     );
   if (job || reading) {
-    const available = job || reading?.id === live;
-    const original = (side: string) => layers.find((layer) => layer.side === side && layer.id.startsWith("original_"));
-    const sizes = { ...views };
-    for (const side of ["front", "back"]) {
-      const layer = original(side);
-      if (layer?.width && layer.height) sizes[side] = { src: layer.src, width: layer.width, height: layer.height };
-    }
+    const available = job || reading?.id === preview.live;
+    const sizes = { ...views, ...preview.originalSizes };
     return (
       <div className="inspect-wrap">
         {problem && <p role="alert">{problem}</p>}
@@ -412,11 +387,12 @@ export function Intake(props: Props) {
               </a>
             </div>
           )}
-          front={front || (available ? original("front")?.src : undefined)}
-          back={back || (available ? original("back")?.src : undefined)}
-          layers={available ? layers.filter((layer) => !layer.id.startsWith("original_")) : []}
-          values={available && !job ? values : undefined}
+          front={front || (available ? preview.front : undefined)}
+          back={back || (available ? preview.back : undefined)}
+          layers={available ? preview.layers : []}
+          values={available && !job ? preview.values : undefined}
           originalSizes={sizes}
+          previewLoading={!job && preview.loading}
           cancel={() =>
             void run(async () => {
               await api(base + "/cancel", "POST");

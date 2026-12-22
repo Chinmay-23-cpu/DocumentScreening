@@ -339,3 +339,34 @@ def test_legacy_uid_and_postal_comparison_never_expose_full_number():
     masked = match_qr_against_ocr(qr, fields, qr_format=fmt, xml_payload=payload)
     assert not masked.fields["last4"].full_uid_compared
     assert masked.fields["last4"].status == masked.fields["pincode"].status == "MATCH"
+
+
+def test_detect_qr_bbox_returns_clamped_region(monkeypatch):
+    import cv2
+    import numpy as np
+    import qrcode
+
+    from ocr_module.qr_aadhaar import detect_qr_bbox
+
+    qr_img = qrcode.make('<PrintLetterBarcodeData uid="234567890124" name="Test"/>').convert("RGB")
+    qr_arr = cv2.cvtColor(np.array(qr_img), cv2.COLOR_RGB2BGR)
+    qr_arr = cv2.resize(qr_arr, (220, 220), interpolation=cv2.INTER_NEAREST)
+    card = np.full((420, 680, 3), 255, dtype=np.uint8)
+    card[120:340, 420:640] = qr_arr
+
+    box = detect_qr_bbox(card)
+    assert box is not None
+    x1, y1, x2, y2 = box
+    assert 390 <= x1 < x2 <= 670
+    assert 90 <= y1 < y2 <= 370
+
+    # Simulate OpenCV detector missing the QR so zxing-cpp/pyzbar fallback runs.
+    monkeypatch.setattr(cv2.QRCodeDetector, "detect", lambda self, _img: (False, None))
+    fallback_box = detect_qr_bbox(card)
+    assert fallback_box is not None
+    fx1, fy1, fx2, fy2 = fallback_box
+    assert 390 <= fx1 < fx2 <= 670
+    assert 90 <= fy1 < fy2 <= 370
+
+    assert detect_qr_bbox(np.full((300, 500, 3), 255, dtype=np.uint8)) is None
+

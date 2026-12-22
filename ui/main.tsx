@@ -4,11 +4,11 @@ import { t as tr, Preferences, usePreferences } from "./Preferences";
 import { DocumentShowcase } from "./DocumentShowcase";
 import { useState,useEffect,useRef,type FormEvent,type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { api,ApiError,type User,type Case,type Summary,type Evidence,type Finding,type Score,type Region } from "./api";
+import { api,ApiError,type User,type Case,type Summary,type Evidence,type Finding,type Score,type Region,type Reading } from "./api";
 import { Brand,Icon } from "./Icon";
 import "./style.css";
 import "./workspace.css";
-import { PipelineView,readable } from "./PipelineView";
+import { PipelineView,readable,useReadingPreview } from "./PipelineView";
 import { Intake } from "./Intake";
 import { GuestDashboard } from "./GuestDashboard";
 import "./appearance.css";
@@ -113,15 +113,25 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
   const [error,setError] = useState("");
   const [page,setPage]=useState(0);
   const [filter,setFilter] = useState("");
+  const [debouncedFilter,setDebouncedFilter] = useState("");
   const [collapsed,setCollapsed] = useState(()=>sessionStorage.getItem("sidebar-collapsed")==="true");
   const [navOpen,setNavOpen] = useState(false);
   const lock = useRef(false);
   const mounted = useRef(true);
+  const listAbort = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      listAbort.current?.abort();
+    };
   }, []);
+  useEffect(() => {
+    if (!filter) { setDebouncedFilter(""); return; }
+    const timer = window.setTimeout(() => setDebouncedFilter(filter), 200);
+    return () => window.clearTimeout(timer);
+  }, [filter]);
   async function run(work: () => Promise<void>, message = "Loading…") {
     if (lock.current) return;
     lock.current = true;
@@ -137,27 +147,49 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
       }
     } finally { lock.current = false; setBusy(""); }
   }
+  function fetchList() {
+    if (!list) return;
+    listAbort.current?.abort();
+    const abort = new AbortController();
+    listAbort.current = abort;
+    api<Summary[]>("/cases?view="+(route==="queue"?"pending":route)+"&limit=13&offset="+page*12+"&q="+encodeURIComponent(debouncedFilter),"GET",undefined,abort.signal)
+      .then(data => {
+        if (abort.signal.aborted || !mounted.current) return;
+        setCases(data);
+        setError("");
+        setReady(true);
+      })
+      .catch(err => {
+        if (abort.signal.aborted || !mounted.current) return;
+        if (err instanceof ApiError && err.status === 401) { signOut(); return; }
+        setError(reason(err));
+      });
+  }
   function load() {
+    if (list) { fetchList(); return; }
     void run(async () => {
-      if (list) setCases(await api<Summary[]>("/cases?view="+(route==="queue"?"pending":route)+"&limit=13&offset="+page*12+"&q="+encodeURIComponent(filter)));
-      else if (route) setCurrent(await api<Case>("/cases/" + encodeURIComponent(evidenceId || route)));
+      if (route) setCurrent(await api<Case>("/cases/" + encodeURIComponent(evidenceId || route)));
       setReady(true);
     });
   }
   useEffect(() => { if (!list&&route) load(); }, []);
-  useEffect(()=>{
-    if(!list)return;
-    const abort=new AbortController();
-    api<Summary[]>("/cases?view="+(route==="queue"?"pending":route)+"&limit=13&offset="+page*12+"&q="+encodeURIComponent(filter),"GET",undefined,abort.signal)
-      .then(data=>{setCases(data);setReady(true)}).catch(e=>{if(!abort.signal.aborted)setError(reason(e))});
-    return ()=>abort.abort()
-  },[page,filter]);
   useEffect(() => {
     if (!list) return;
-    window.addEventListener("focus",load);
-    const interval=window.setInterval(()=>{if(!document.hidden&&cases.some(c=>c.status==="Processing"))load()},4000);
-    return () => {window.clearInterval(interval);window.removeEventListener("focus",load)};
-  }, [list,page,filter,cases]);
+    fetchList();
+    return () => { listAbort.current?.abort(); };
+  }, [list, route, page, debouncedFilter]);
+  useEffect(() => {
+    if (!list) return;
+    const refresh = () => fetchList();
+    window.addEventListener("focus", refresh);
+    const interval = window.setInterval(() => {
+      if (!document.hidden && cases.some(c => c.status === "Processing")) fetchList();
+    }, 4000);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [list, route, page, debouncedFilter, cases]);
   useEffect(() => {
     if (!evidenceId) return;
     const previous = document.title;
@@ -197,6 +229,7 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
       setError("");
       history.replaceState(null,"",location.pathname);
     } else if (hash!==route) location.hash=hash;
+    else if (list) fetchList();
   }
   const heading=useReveal<HTMLElement>("h1,p",document.documentElement.lang+section+processing);
   return <div className={"console"+(collapsed?" sidebar-collapsed":"")+(processing?" processing-screen":"")}>
@@ -226,7 +259,7 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
       <div role="status" className="sr-only">{tr(busy)}</div>
       {list?<>
     <section className="panel"><div className="panel-head"><h2>{tr(section==="History"?"Screening cases":section+" cases")}</h2><label className="search"><Icon n="search" size={16}/><input aria-label={tr("Search cases")} placeholder={tr("Case, document or result")} value={filter} onChange={e=>{setPage(0);setFilter(e.target.value)}}/></label></div>
-    {!ready&&!error?<Skeleton view="list"/>:shown.length?<div className="scroll"><table><thead><tr><th>{tr("Case ID")}</th><th>Document</th><th>Last check</th><th>Verdict</th><th>Findings</th><th>{tr("Status")}</th><th>Attempts</th><th>Actions</th></tr></thead><tbody>{shown.slice(0,12).map(c=>{const verdictLabel=c.verdict==="REFERENCE_MATCH"?"Local match":c.verdict==="DISCREPANCY_DETECTED"?"Rejected":c.verdict?readable(c.verdict):"—";return <tr key={c.id}><td><a className="link case-id case-log-link" href={"#evidence/"+encodeURIComponent(c.id)} target="_blank" rel="noopener noreferrer" title={tr("Open case evidence in a new tab")}>{shortId(c.id)}</a></td><td>{c.kind?.toUpperCase()||"—"}<small>{c.masked_reference||c.basis||""}</small></td>
+    {!ready&&!error?<Skeleton view="list"/>:shown.length?<div className="scroll"><table><thead><tr><th>{tr("Case ID")}</th><th>Document</th><th>Last check</th><th>Verdict</th><th>Findings</th><th>{tr("Status")}</th><th>Attempts</th><th>Actions</th></tr></thead><tbody>{shown.slice(0,12).map(c=>{const verdictLabel=c.verdict==="REFERENCE_MATCH"?"Local match":c.verdict==="DISCREPANCY_DETECTED"?"Rejected":c.verdict?readable(c.verdict):"—";return <tr key={c.id}><td><a className="link case-id case-log-link" href={"#evidence/"+encodeURIComponent(c.id)} title={tr("Open case evidence")}>{shortId(c.id)}</a></td><td>{c.kind?.toUpperCase()||"—"}<small>{c.masked_reference||c.basis||""}</small></td>
 <td>{date(c.checked_at||c.created_at)}<small>{c.duration_ms!=null?(c.duration_ms/1000).toFixed(1)+" s":""}</small></td>
 <td>{c.verdict?<><Badge value={verdictLabel}/>{c.primary_discard_reason&&<small className="queue-reason">{c.primary_discard_reason}</small>}</>:"—"}</td>
 <td>{c.verdict?c.findings_count??0:"—"}</td><td><Badge value={c.status}/></td><td>v{c.version}<small>{c.attempts?c.attempts+" attempt"+(c.attempts===1?"":"s"):""}{c.rescan_resolved?" · Resolved":""}</small></td>
@@ -240,6 +273,27 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
         !error&&<Skeleton view="case"/>}
     </main>
   </div>;
+}
+function ReadingEvidence({c,reading,latest}:{c:Case;reading:Reading;latest:boolean}){
+  const [open,setOpen]=useState(latest);
+  const preview=useReadingPreview(c.id,reading.id,open);
+  const available=reading.id===preview.live;
+  return <details className="surface" open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>{latest?"Latest · ":"Prior attempt · "}{reading.kind.toUpperCase()} · {reading.assessment.masked_reference||"No ID"} · {reading.assessment.verdict==="TAMPERED"?"Tampered":reading.assessment.verdict==="REFERENCE_MATCH"?"Verified locally":reading.assessment.rejected?tr("Rejected"):readable(reading.assessment.verdict)} · v{reading.version} · {date(reading.at)}</summary>
+    <PipelineView
+      reading={reading}
+      caseId={c.id}
+      caseVersion={reading.version}
+      caseStatus={latest?c.status:undefined}
+      front={available?preview.front:undefined}
+      back={available?preview.back:undefined}
+      layers={available?preview.layers:[]}
+      values={available?preview.values:undefined}
+      originalSizes={available?preview.originalSizes:undefined}
+      previewLoading={open&&preview.loading}
+    />
+    <a className="link" target="_blank" rel="noreferrer" href={"/api"+path(c)+"/report?version="+reading.version}>Report for v{reading.version}</a>
+  </details>;
 }
 type Runner=(fn:()=>Promise<void>,message?:string)=>Promise<void>;
 function CaseView({c,setCase,run,busy}:{c:Case;setCase:(c:Case)=>void;run:Runner;busy:boolean}){
@@ -258,8 +312,7 @@ function CaseView({c,setCase,run,busy}:{c:Case;setCase:(c:Case)=>void;run:Runner
   <div className="row wrap"><a className="btn" href={"#"+encodeURIComponent(c.id)}><Icon n="upload"/>{tr("Open screening workspace")}</a><a className="btn" target="_blank" rel="noreferrer" href={"/api"+path(c)+"/report?version="+c.version}><Icon n="print"/>{tr("Report")}</a><Button primary icon="review" disabled={busy} onClick={()=>edit("review")}>{tr("Record review")}</Button></div></div>
   {!!c.screenings?.length&&<div className="external-review">
     {c.clearance_blocked&&<p className="conflict-count">{tr("Document rejected. Clearance requires a matching rescan.")}</p>}
-    {[...c.screenings].reverse().map((r,idx)=><details className="surface" key={r.id} open={idx===0}><summary>{idx===0?"Latest · ":"Prior attempt · "}{r.kind.toUpperCase()} · {r.assessment.masked_reference||"No ID"} · {r.assessment.verdict==="TAMPERED"?"Tampered":r.assessment.verdict==="REFERENCE_MATCH"?"Verified locally":r.assessment.rejected?tr("Rejected"):readable(r.assessment.verdict)} · v{r.version} · {date(r.at)}</summary>
-      <PipelineView reading={r} caseId={c.id} caseVersion={r.version} caseStatus={idx === 0 ? c.status : undefined}/><a className="link" target="_blank" rel="noreferrer" href={"/api"+path(c)+"/report?version="+r.version}>Report for v{r.version}</a></details>)}
+    {[...c.screenings].reverse().map((r,idx)=><ReadingEvidence key={r.id} c={c} reading={r} latest={idx===0}/>)}
     <form className="surface review-notes" onSubmit={e=>{e.preventDefault();const reason=new FormData(e.currentTarget).get("note");e.currentTarget.reset();mutate(()=>api<Case>(path(c)+"/notes","POST",{version:c.version,reason}),"Saving note…")}}>
       <h2>Reviewer notes</h2>{c.notes?.map((n,i)=><p key={i}>{n.actor} · {date(n.at)} · {n.text}</p>)}
       <textarea name="note" minLength={3} maxLength={400} required aria-label="Review note" placeholder="Keep personal information out of notes."/>

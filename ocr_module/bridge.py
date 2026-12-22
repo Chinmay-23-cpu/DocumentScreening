@@ -53,24 +53,18 @@ def _decode_photo_bytes(raw: bytes | None):
     return img if img is not None and img.size > 0 else None
 
 
-def _fill_reference_text(kind, raw, values, ref_front, ref_back, ref_flags) -> None:
-    """Populate live review_values[key]['reference'] without re-OCRing exact sides."""
+def _extract_reference_values(kind, ref_front, ref_back, *, raw=None, ref_flags=None):
+    """Extract allowlisted original printed values from matched reference side images."""
     from .api import _compact_ocr_main, _merge_aadhaar_fields, _run_aadhaar_side_ocr
     from .evidence import comparison_values
 
-    sources = raw.get("sources") or {}
+    ref_flags = ref_flags or {}
     front_exact = bool(ref_flags.get("front_exact"))
     back_exact = bool(ref_flags.get("back_exact"))
 
-    # Copy OCR values straight across for fields sourced from pixel-exact sides.
     if kind == "pan":
-        if front_exact:
-            for item in values.values():
-                if isinstance(item, dict) and item.get("ocr") is not None:
-                    item["reference"] = item.get("ocr")
-            return
-        if ref_front is None:
-            return
+        if ref_front is None or front_exact:
+            return {}, None, None
         from .ocr_engine import retry_fields, run_ocr
         from .pan_extractor import extract_pan
         from .preprocess import preprocess_image
@@ -88,9 +82,81 @@ def _fill_reference_text(kind, raw, values, ref_front, ref_back, ref_flags) -> N
                 fields={k: f.model_dump_compact() for k, f in fields.items()},
             )
         )
-        for key, item in ref.items():
-            if key in values and item.get("ocr") is not None:
-                values[key]["reference"] = item.get("ocr")
+        return (
+            {k: item["ocr"] for k, item in ref.items() if item.get("ocr") is not None},
+            fields,
+            None,
+        )
+
+    front_ref_fields = (
+        _run_aadhaar_side_ocr(ref_front, ocr_backend=None)[1]
+        if ref_front is not None and not front_exact
+        else None
+    )
+    back_ref_fields = (
+        _run_aadhaar_side_ocr(ref_back, ocr_backend=None)[1]
+        if ref_back is not None and not back_exact
+        else None
+    )
+    if front_ref_fields is None and back_ref_fields is None:
+        return {}, None, None
+
+    if front_ref_fields is not None and back_ref_fields is not None:
+        merged, _ = _merge_aadhaar_fields(front_ref_fields, back_ref_fields)
+    else:
+        merged = front_ref_fields if front_ref_fields is not None else back_ref_fields
+
+    ref = comparison_values({"ocr": _compact_ocr_main(merged)})
+    addr_field = merged.get("address")
+    if addr_field and addr_field.value:
+        pins = set(re.findall(r"(?<![0-9])[1-9][0-9]{5}(?![0-9])", str(addr_field.value)))
+        if len(pins) == 1:
+            ref["pincode"] = {"ocr": pins.pop()}
+
+    extracted = {
+        k: item["ocr"] for k, item in ref.items() if item.get("ocr") is not None
+    }
+    if raw:
+        for key, info in (raw.get("additional") or {}).items():
+            side_fields = (
+                front_ref_fields if info.get("side") == "front" else back_ref_fields
+            )
+            if not side_fields:
+                continue
+            side_ref = comparison_values({"ocr": _compact_ocr_main(side_fields)})
+            if key == "pincode" and side_fields.get("address") and side_fields["address"].value:
+                pins = set(
+                    re.findall(
+                        r"(?<![0-9])[1-9][0-9]{5}(?![0-9])",
+                        str(side_fields["address"].value),
+                    )
+                )
+                if len(pins) == 1:
+                    side_ref["pincode"] = {"ocr": pins.pop()}
+            if key in side_ref and side_ref[key].get("ocr") is not None:
+                extracted[key + "_other"] = side_ref[key]["ocr"]
+    return extracted, front_ref_fields, back_ref_fields
+
+
+def _fill_reference_text(kind, raw, values, ref_front, ref_back, ref_flags) -> None:
+    """Populate live review_values[key]['reference'] without re-OCRing exact sides."""
+    sources = raw.get("sources") or {}
+    front_exact = bool(ref_flags.get("front_exact"))
+    back_exact = bool(ref_flags.get("back_exact"))
+
+    # Copy OCR values straight across for fields sourced from pixel-exact sides.
+    if kind == "pan":
+        if front_exact:
+            for item in values.values():
+                if isinstance(item, dict) and item.get("ocr") is not None:
+                    item["reference"] = item.get("ocr")
+            return
+        extracted, _, _ = _extract_reference_values(
+            kind, ref_front, ref_back, raw=raw, ref_flags=ref_flags
+        )
+        for key, val in extracted.items():
+            if key in values:
+                values[key]["reference"] = val
         return
 
     # Aadhaar: handle exact, partial (front-only or back-only), and dual non-exact matches.
@@ -113,50 +179,13 @@ def _fill_reference_text(kind, raw, values, ref_front, ref_back, ref_flags) -> N
         ):
             values[other_key]["reference"] = values[other_key].get("ocr")
 
-    front_ref_fields = (
-        _run_aadhaar_side_ocr(ref_front, ocr_backend=None)[1]
-        if ref_front is not None and not front_exact
-        else None
+    extracted, _, _ = _extract_reference_values(
+        kind, ref_front, ref_back, raw=raw, ref_flags=ref_flags
     )
-    back_ref_fields = (
-        _run_aadhaar_side_ocr(ref_back, ocr_backend=None)[1]
-        if ref_back is not None and not back_exact
-        else None
-    )
-    if front_ref_fields is None and back_ref_fields is None:
-        return
+    for key, val in extracted.items():
+        if key in values and values[key].get("reference") is None:
+            values[key]["reference"] = val
 
-    if front_ref_fields is not None and back_ref_fields is not None:
-        merged, _ = _merge_aadhaar_fields(front_ref_fields, back_ref_fields)
-    else:
-        merged = front_ref_fields if front_ref_fields is not None else back_ref_fields
-
-    ref = comparison_values({"ocr": _compact_ocr_main(merged)})
-    addr_field = merged.get("address")
-    if addr_field and addr_field.value:
-        pins = set(re.findall(r"(?<![0-9])[1-9][0-9]{5}(?![0-9])", str(addr_field.value)))
-        if len(pins) == 1:
-            ref["pincode"] = {"ocr": pins.pop()}
-
-    for key, item in ref.items():
-        if key in values and values[key].get("reference") is None and item.get("ocr") is not None:
-            values[key]["reference"] = item.get("ocr")
-
-    # Populate *_other reference fields from whichever side originally supplied them.
-    for key, info in (raw.get("additional") or {}).items():
-        other_key = key + "_other"
-        if other_key not in values or values[other_key].get("reference") is not None:
-            continue
-        side_fields = front_ref_fields if info.get("side") == "front" else back_ref_fields
-        if not side_fields:
-            continue
-        side_ref = comparison_values({"ocr": _compact_ocr_main(side_fields)})
-        if key == "pincode" and side_fields.get("address") and side_fields["address"].value:
-            pins = set(re.findall(r"(?<![0-9])[1-9][0-9]{5}(?![0-9])", str(side_fields["address"].value)))
-            if len(pins) == 1:
-                side_ref["pincode"] = {"ocr": pins.pop()}
-        if key in side_ref and side_ref[key].get("ocr") is not None:
-            values[other_key]["reference"] = side_ref[key].get("ocr")
 
 
 def _compare_reference_portraits(
@@ -282,6 +311,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--pipe", action="store_true")
     parser.add_argument("--with-refs", action="store_true")
+    parser.add_argument("--ref-text-only", action="store_true")
     parser.add_argument("--front", type=Path)
     parser.add_argument("--back", type=Path)
     parser.add_argument("--doc-type", choices=["pan", "aadhaar"])
@@ -302,6 +332,20 @@ def main(argv=None):
                 resource.setrlimit(resource.RLIMIT_CPU, (110, 115))
                 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
                 resource.setrlimit(resource.RLIMIT_AS, (12 * 1024**3, 12 * 1024**3))
+            if args.ref_text_only:
+                chunks = _read_framed_chunks(sys.stdin.buffer)
+                ref_front_bytes = chunks[0] or None if len(chunks) > 0 else None
+                ref_back_bytes = chunks[1] or None if len(chunks) > 1 else None
+                import cv2
+
+                cv2.setNumThreads(2)
+                ref_front_img = _decode_ref_bytes(ref_front_bytes)
+                ref_back_img = _decode_ref_bytes(ref_back_bytes)
+                extracted, _, _ = _extract_reference_values(
+                    args.doc_type, ref_front_img, ref_back_img
+                )
+                print(json.dumps({"reference_values": extracted}, allow_nan=False))
+                return 0
             if args.with_refs:
                 chunks = _read_framed_chunks(sys.stdin.buffer)
                 front = chunks[0]

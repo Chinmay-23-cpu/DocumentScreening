@@ -36,6 +36,7 @@ export function DocumentComparison({
     </button>;
   }
 
+  const hasFieldValues = rows.some((row) => Boolean(values?.[row.key]?.ocr || values?.[row.key]?.qr));
   return (
     <section className="surface aadhaar-fields" aria-label={pan ? "PAN OCR and QR comparison" : "Aadhaar OCR and QR comparison"}>
       <header>
@@ -87,7 +88,7 @@ export function DocumentComparison({
         <span>{qrSource}{qr?.side && ` · ${qr.side === "back" ? "Back" : "Front"}`}
           {" · "}{t("Signature")} {t(signature?.status === "PASS" ? "Passed" : signature?.status === "FAIL" ? "Failed" : "Unavailable")}
         </span>
-        <span>{t(values ? "Values are visible only during this inspection." : "Values were discarded. Reupload to compare the text again.")}</span>
+        <span>{t(hasFieldValues ? "Values are visible only during this inspection." : "Values were discarded. Reupload to compare the text again.")}</span>
       </footer>
     </section>
   );

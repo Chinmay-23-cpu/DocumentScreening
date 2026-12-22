@@ -657,19 +657,87 @@ def test_portrait_mismatch_flags_matching_ocr_qr_as_tampered():
     assert "PORTRAIT MISMATCH" in html
     assert "DIFFERENT PERSON LIKELY" in html
 
-    # Uncalibrated matching portraits must not regress to MANUAL_REVIEW in reference_review_only mode.
+    # Uncalibrated matching portraits must report PASS with clear provisional wording
+    # and not regress to MANUAL_REVIEW in reference_review_only mode.
     same_ev = {
         **base_ev,
         "face": {
             "calibrated": False,
-            "combined": 0.72,
+            "combined": 0.8005,
             "status": "SAME_PERSON_LIKELY",
-            "quality_flags": [],
+            "quality_flags": ["ADAFACE_UNAVAILABLE"],
+            "thresholds_used": {"T_high": 0.45, "T_low": 0.25},
         },
     }
     same_res = assess("pan", [_sharp_quality()], same_ev, [], reference_review_only=True)
+    same_face = next(c for c in same_res.checks if c.id == "face")
     assert same_res.verdict == "CHECKS_PASSED"
     assert same_res.rejected is False
+    assert same_face.status == "PASS"
+    assert same_res.stages[10].status == "PASS"
+    assert "Card and QR portraits match (cosine 0.800 >= threshold 0.45; provisional uncalibrated threshold)." in same_face.explanation
+    assert "inconclusive" not in same_face.explanation.lower()
+    assert "supporting evidence" not in same_face.explanation.lower()
+
+    same_case = {
+        **case,
+        "id": "C-FACE-MATCH",
+        "screenings": [{**case["screenings"][0], "assessment": same_res.model_dump()}],
+    }
+    same_html = render_report(same_case, [])
+    assert "Provisional · threshold met (uncalibrated)" in same_html
+
+    # Previously saved UNCERTAIN snapshot for an uncalibrated match is upgraded on review.
+    legacy_match = same_res.model_dump()
+    for c in legacy_match["checks"]:
+        if c["id"] == "face":
+            c["status"] = "UNCERTAIN"
+            c["explanation"] = "Face similarity is supporting evidence. Compare the portraits visually if the result is inconclusive."
+    projected_match = assessment_for_review(legacy_match)
+    proj_match_face = next(c for c in projected_match["checks"] if c["id"] == "face")
+    assert proj_match_face["status"] == "PASS"
+    assert projected_match["stages"][10]["status"] == "PASS"
+    assert "Card and QR portraits match" in proj_match_face["explanation"]
+
+    # Borderline and quality-limited scores explain the specific reason instead of generic copy.
+    borderline_res = assess(
+        "pan",
+        [_sharp_quality()],
+        {
+            **base_ev,
+            "face": {
+                "calibrated": False,
+                "combined": 0.36,
+                "status": "UNCERTAIN",
+                "quality_flags": [],
+                "thresholds_used": {"T_high": 0.45, "T_low": 0.25},
+            },
+        },
+        [],
+        reference_review_only=True,
+    )
+    borderline_face = next(c for c in borderline_res.checks if c.id == "face")
+    assert borderline_face.status == "UNCERTAIN"
+    assert "borderline (cosine 0.360; thresholds 0.25–0.45)" in borderline_face.explanation
+
+    limited_res = assess(
+        "pan",
+        [_sharp_quality()],
+        {
+            **base_ev,
+            "face": {
+                "calibrated": False,
+                "combined": 0.72,
+                "status": "SAME_PERSON_LIKELY",
+                "quality_flags": ["LOW_QR_QUALITY"],
+            },
+        },
+        [],
+        reference_review_only=True,
+    )
+    limited_face = next(c for c in limited_res.checks if c.id == "face")
+    assert limited_face.status == "UNCERTAIN"
+    assert "low qr quality" in limited_face.explanation.lower()
 
     # Previously saved CHECKS_PASSED snapshot with DIFFERENT_PERSON_LIKELY is upgraded on review.
     legacy = same_res.model_dump()

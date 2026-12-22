@@ -651,6 +651,42 @@ def run_ocr_then_ssim(
                     src=_encode_png_data_url(view),
                 )
             )
+    if (
+        progress
+        and os.getenv("SCREENING_REFERENCE_MODE", "on").lower() != "off"
+        and not os.getenv("OCR_MODULE_URL")
+        and OCR_VENV_PYTHON.is_file()
+    ):
+        text_keys = {"name", "dob", "gender", "last4", "pan", "parent_name", "address", "details"}
+
+        def encode_ref(index):
+            if index >= len(matches) or matches[index] is None or matches[index].exact:
+                return None
+            changes = layouts[index].get("changes") or []
+            if not any(item.get("key") in text_keys for item in changes):
+                return None
+            aligned = matches[index].aligned
+            if aligned is None:
+                return None
+            ok, buf = cv2.imencode(".png", aligned)
+            return buf.tobytes() if ok else None
+
+        ref_front_bytes = encode_ref(0)
+        ref_back_bytes = encode_ref(1)
+        if ref_front_bytes or ref_back_bytes:
+            try:
+                ref_vals = transport.run_reference_text_worker(
+                    OCR_VENV_PYTHON,
+                    ref_front_bytes,
+                    ref_back_bytes,
+                    doc_type,
+                    checkpoint=checkpoint or (lambda: None),
+                )
+                for key, val in ref_vals.items():
+                    if val:
+                        review_values.setdefault(key, {"ocr": None, "qr": None})["reference"] = val
+            except (ValueError, RuntimeError, TimeoutError, OSError, cv2.error):
+                pass
     mark(13)
     paired = (
         matches[0].original.group == matches[1].original.group

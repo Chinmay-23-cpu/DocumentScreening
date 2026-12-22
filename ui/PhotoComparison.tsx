@@ -11,7 +11,7 @@ const abstentions: Record<string, string> = {
   FACE_COMPARE_ERROR: "The face model could not finish. The available portraits can still be compared visually.",
 };
 
-export function PhotoComparison({ reading, values }: { reading: Reading; values?: ReviewValues }) {
+export function PhotoComparison({ reading, values, loading = false }: { reading: Reading; values?: ReviewValues; loading?: boolean }) {
   const check = reading.assessment.checks.find((item) => item.id === "face");
   const qr = reading.assessment.checks.find((item) => item.id === "qr");
   const face = (check?.measurement || {}) as FacePair & { calibrated?: boolean; qr_size?: number[] };
@@ -30,22 +30,24 @@ export function PhotoComparison({ reading, values }: { reading: Reading; values?
   const outcome = !applicable ? "Not applicable"
     : !compared ? "Comparison unavailable"
     : diff ? "Portraits differ"
-    : face.calibrated && same && !limited ? "High similarity"
+    : limited ? "Limited by image quality"
+    : same ? (face.calibrated ? "Portraits match" : "Portraits match (provisional)")
     : lowUncertain ? "Low similarity — review manually"
-    : limited ? "Inconclusive similarity"
-    : "Informational";
+    : "Borderline similarity — review manually";
   const tone = outcome === "Portraits differ" ? "danger"
-    : outcome === "High similarity" ? "good"
-    : outcome === "Low similarity — review manually" || outcome === "Inconclusive similarity" ? "warn"
+    : outcome === "Portraits match" || outcome === "Portraits match (provisional)" ? "good"
+    : outcome === "Limited by image quality" || outcome === "Low similarity — review manually" || outcome === "Borderline similarity — review manually" ? "warn"
     : "neutral";
   const badgeIcon = tone === "good" ? "check" : tone === "danger" ? "alert" : "inspect";
 
+  const calNote = !face.calibrated ? "; provisional uncalibrated threshold" : "";
   const reason = !applicable ? "This PAN is for a non-individual holder."
     : diff ? `Card and QR portraits do not match (cosine ${score.toFixed(3)}). Document is flagged as tampered; inspect both portraits manually. No face embeddings are stored.`
     : compared ? (
       limited ? `Image quality or alignment limits this score (${score.toFixed(3)} cosine). Compare both portraits visually. No face embeddings are stored.`
-      : face.calibrated && same ? `Card and QR portraits match (cosine ${score.toFixed(3)}). No face embeddings are stored.`
-      : `Portrait similarity is ${score.toFixed(3)} cosine${!face.calibrated ? " (provisional threshold)" : ""}. Compare both portraits visually. No face embeddings are stored.`
+      : same ? `Card and QR portraits match (cosine ${score.toFixed(3)}${calNote}). No face embeddings are stored.`
+      : lowUncertain ? `Card and QR portraits show low similarity (cosine ${score.toFixed(3)}${calNote}). Compare both portraits visually. No face embeddings are stored.`
+      : `Card and QR portrait similarity is borderline (cosine ${score.toFixed(3)}${calNote}). Compare both portraits visually. No face embeddings are stored.`
     )
     : qr?.measurement.format === "XML_QR" ? "The decoded legacy XML contains text fields only."
     : (face.abstention_reason && abstentions[face.abstention_reason]) || check?.explanation || "No face comparison was returned.";
@@ -66,7 +68,7 @@ export function PhotoComparison({ reading, values }: { reading: Reading; values?
           const label = source === "ocr" ? "Printed photo" : "QR photo";
           return <figure key={source}>
             {photos?.[source] ? <img src={photos[source]!} alt={t(label)} />
-              : <span className="photo-placeholder">{values ? t("Unavailable") : "No live portrait"}</span>}
+              : <span className="photo-placeholder">{photos ? t("Unavailable") : loading ? t("Loading portrait…") : t("Portrait unavailable")}</span>}
             <figcaption>{t(label)}
               {source === "ocr" && photos?.ocr_source === "Expected portrait area" && <small> · Expected portrait area</small>}
             </figcaption>
