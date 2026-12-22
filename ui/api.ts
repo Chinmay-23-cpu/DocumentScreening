@@ -16,8 +16,9 @@ export interface Evidence {
   id:string; type:string; fields:Record<string,Field>; width:number; height:number;
   has_preview:boolean; attempts:{at:string;state:string;detail:string}[]; findings:Finding[]; score:Score; version:number;
 }
-export interface Summary {id:string;version:number;created_at:string;status:string}
+export interface Summary {checked_at?:string;kind?:string;verdict?:string;auto_decision?:string|null;attempts?:number;findings_count?:number;primary_discard_reason?:string|null;duration_ms?:number;masked_reference?:string;rescan_resolved?:boolean;basis?:string;id:string;version:number;created_at:string;status:string}
 export interface Case extends Summary {
+  clearance_blocked?:boolean; jobs?:Job[];screenings?:Reading[];notes?:{actor:string;text:string;at:string}[];
   documents:Evidence[];findings:Finding[];score:Score|null;
   decisions:{at:string;actor:string;disposition:string;reason:string;version:number}[];
   events:{at:string;actor:string;action:string;version:number}[];
@@ -36,3 +37,13 @@ export async function api<T>(path:string,method="GET",body?:unknown,signal?:Abor
   }
   return response.status===204?undefined as T:response.json();
 }
+
+export type DiscardReason={code:string;category:string;severity:"high"|"medium"|"low";side:string;field?:string|null;region?:number[]|null;sources:string[];message:string;remediation:string}
+export type FacePair={combined?:number|null;score_arcface?:number|null;score_adaface?:number|null;status?:string|null;exact?:boolean;abstention_reason?:string|null;quality_flags?:string[];aligned_size?:number}
+export type Job={outcomes?:Record<string,string>;checks?:Check[];id:string;case_id:string;state:string;stage:number;kind:string;at:string}
+export type Check={id:string;stage:number;status:string;source:string;required:boolean;action:string;side:string;explanation:string;measurement:Record<string,unknown>;region?:number[];confidence?:number;expected?:string|number}
+export type Reading={id:string;kind:string;actor:string;version:number;at:string;assessment:{local_reference?:boolean;duration_ms?:number;rejected?:boolean;evidence_strength?:string;altered_count?:number;comparison?:Comparison[];discard_reasons?:DiscardReason[];auto_decision?:"VALID"|"TAMPERED"|"REUPLOAD"|"INCONCLUSIVE";auto_decision_reason?:string|null;verdict:string;explanation:string;coverage:string;masked_reference?:string;stages:{stage:number;title:string;status:string}[];checks:Check[]}}
+export type Layer={side:string;id:string;src:string;label:string}
+
+export type Comparison = {reference?:string;note?:string;key:string;label:string;outcome:string;printed:boolean;decoded:boolean;basis:string;side?:string;region?:number[];confidence?:number;similarity?:number}
+export type ReviewValues = Record<string,{ocr:string|null;qr:string|null;reference?:string|null;reference_qr?:string|null}>

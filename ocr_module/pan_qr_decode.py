@@ -473,21 +473,30 @@ def decode_qr_image(
     # Step 2: Detect QR candidate regions (right third v2, left third v1, full).
     detected = _detect_qr_regions(image_bgr)
     candidate_crops: list[tuple[str, tuple[int, int, int, int] | None, np.ndarray]] = []
+    has_square_detection = False
     if detected:
         for label, box in detected:
+            bw, bh = box[2] - box[0], box[3] - box[1]
+            if bh > 0 and 0.72 <= (bw / float(bh)) <= 1.38:
+                has_square_detection = True
             padded = _pad_bbox(box, (h, w), frac=0.14)
             crop = image_bgr[padded[1] : padded[3], padded[0] : padded[2]]
             if crop.size > 0:
                 candidate_crops.append((label, box, crop))
-    else:
-        # Check fast finder/dense-block heuristic so blurred/rotated QRs still enter ladder,
-        # while old no-QR PAN cards quickly return QR_NOT_PRESENT.
-        right_crop = image_bgr[:, int(round(w * 0.60)) : w]
-        left_crop = image_bgr[:, 0 : int(round(w * 0.40))]
+    if not detected or not has_square_detection:
+        # Check fast finder/dense-block heuristic so blurred/rotated QRs (or partial
+        # non-square detector boxes) still scan the standard right/left thirds, while
+        # old no-QR PAN cards quickly return QR_NOT_PRESENT.
+        right_x1 = int(round(w * 0.60))
+        left_x2 = int(round(w * 0.40))
+        right_crop = image_bgr[:, right_x1:w]
+        left_crop = image_bgr[:, 0:left_x2]
         has_right = _has_qr_finder_pattern(right_crop)
         has_left = _has_qr_finder_pattern(left_crop)
-        has_full = _has_qr_finder_pattern(image_bgr) if not (has_right or has_left) else False
-        if not (has_right or has_left or has_full):
+        has_full = (
+            _has_qr_finder_pattern(image_bgr) if not (has_right or has_left) else False
+        )
+        if not detected and not (has_right or has_left or has_full):
             elapsed = time.monotonic() - start
             logger.info("PAN QR not present (no QR detected in %.3fs)", elapsed)
             return QrDecodeResult(
@@ -496,12 +505,10 @@ def decode_qr_image(
                 attempts=attempts,
                 message="No QR code detected on PAN card (legacy no-QR layout).",
             )
-        if has_right:
-            rx1 = int(round(w * 0.60))
-            candidate_crops.append(("right_third", (rx1, 0, w, h), right_crop))
+        if has_right or (detected and not has_square_detection):
+            candidate_crops.append(("right_third", (right_x1, 0, w, h), right_crop))
         if has_left:
-            lx2 = int(round(w * 0.40))
-            candidate_crops.append(("left_third", (0, 0, lx2, h), left_crop))
+            candidate_crops.append(("left_third", (0, 0, left_x2, h), left_crop))
         if has_full or not candidate_crops:
             candidate_crops.append(("full", None, image_bgr))
 

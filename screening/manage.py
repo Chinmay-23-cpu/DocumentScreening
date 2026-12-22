@@ -10,7 +10,8 @@ def main():
     cmd = parser.parse_args().command
     storage.migrate()
     if cmd == "credentials":
-        for role in ("reviewer","admin"):
+        from .api import users
+        for role in sorted(users()):
             print(role, storage.password(role))
     elif cmd == "seed":
         from .samples import catalog, identify, sample_bytes

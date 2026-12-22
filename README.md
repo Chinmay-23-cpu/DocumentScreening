@@ -1,103 +1,108 @@
-# ForgeCatch — local synthetic document screening
+# ForgeCatch
 
-ForgeCatch is a BIET CSE academic prototype for ML-assisted OCR and explainable screening. A reviewer opens a case, loads fictional documents, inspects printed fields and supporting evidence, and records a disposition. The app operates on a single local origin. The triage score cannot establish authenticity, identity, citizenship, domicile or admissibility.
+ForgeCatch is a single-workstation application for local document screening and human review. The authenticated workspace accepts Aadhaar and PAN images. A separate synthetic demo uses the bundled passport, visa and Aadhaar examples. A screening result cannot establish identity, issuer approval or forgery.
 
-## Setup and start locally
+## Start an existing installation
 
-Prerequisites: 64-bit **Python 3.14** and **Node.js 22.12+**.
+From the project directory, run `./start.sh` on Linux or `.\start.bat` on Windows. Open [ForgeCatch](http://127.0.0.1:8000). Stop with Ctrl+C. The launchers use loopback, check the English OCR asset, migrate the case database, verify the sample catalogue, print a component inventory and rebuild stale UI assets. Use `--build` to force a rebuild. Set `PORT` to change the port. Run only one application process per data directory.
 
-### Quick start
+To display the default local account credentials **privately**, run the following command in a trusted terminal. The launchers never print passwords.
 
-Run the launcher script from the project folder. On the first run, it provisions `.venv`, installs locked Python (`requirements.lock`) and npm (`package-lock.json`) dependencies, downloads and verifies `.local/tessdata/eng.traineddata`, and builds the UI (`dist/`). On every run, it loads `.env` if present, runs database migrations, checks the bundled samples, prints local credentials, and starts the server (`--build` forces a UI rebuild; `HOST` and `PORT` override `127.0.0.1:8000`).
+```sh
+.venv/bin/python -m screening.manage credentials
+```
 
-Linux / macOS:
+On Windows use `.\.venv\Scripts\python.exe -m screening.manage credentials`. The command generates missing random credentials and displays all configured accounts. If a password is supplied by environment variable, use that password. Only the launchers load a trusted project `.env` automatically. Export the same variables, including any custom data directory, before running management commands.
 
-```bash
+**Before upgrading an existing workstation**, stop the server and back up the private database and its matching storage key together to protected storage. Check retention before starting. Expiration runs at startup and every 30 seconds. The default is 30 days from case creation including older cases. Set `SCREENING_RETENTION_DAYS` to the intended positive number of days. Deleting the key loses access to encrypted cases.
+
+## Provision or update dependencies
+
+Use 64-bit Python 3.14 for the application, Python 3.12 for OCR, Node.js 22.12+ with npm and Git. Provisioning requires network access or pre-staged packages, the pinned submodule and the checked English Tesseract data. Some platforms also need a native compiler for InsightFace and shared libraries for OpenCV. No document is required during setup. Use a trusted source for model weights.
+
+Linux
+
+```sh
+git submodule update --init third_party/OPANqr
+PYTHON_BIN=python3.14 OCR_PYTHON=python3.12 ./scripts/setup.sh
 ./start.sh
 ```
 
-On Linux desktops, double-clicking `start.sh` (choose **Execute** if prompted; in KDE Dolphin, configure executable scripts under **Settings -> Configure Dolphin -> Confirmations / General** if it opens in a text editor instead) opens a terminal window with credentials and launches `http://127.0.0.1:8000` in your browser.
-
-Windows (Command Prompt / PowerShell):
-
-```bat
-start.bat
-```
-
-### Provision only or run manually
-
-To provision the environment without starting the server, run `./scripts/setup.sh` (Linux / macOS) or `.\scripts\setup.ps1` (Windows PowerShell). To start the server manually once provisioned:
-
-Linux / macOS:
-
-```bash
-.venv/bin/python -m screening.manage credentials
-.venv/bin/python -m uvicorn screening.api:app --host 127.0.0.1 --port 8000 --no-access-log
-```
-
-Windows (PowerShell):
+Windows PowerShell with Python 3.14 as `python` and Python 3.12 available through `py -3.12`
 
 ```powershell
-.\.venv\Scripts\python.exe -m screening.manage credentials
-.\.venv\Scripts\python.exe -m uvicorn screening.api:app --host 127.0.0.1 --port 8000 --no-access-log
+git submodule update --init third_party/OPANqr
+.\scripts\setup.ps1
+.\start.bat
 ```
 
-Open [the local workstation](http://127.0.0.1:8000) and sign in as **reviewer** for case work or **admin** for retention administration. The first setup needs internet access for dependencies and English OCR assets; after provisioning, the workstation runs locally offline on loopback (`127.0.0.1:8000`).
+Alternatively set `OCR_PYTHON` to the Python 3.12 executable. The setup scripts install the application, calibration tools, frontend and, when Python 3.12 is available, the separate OCR dependencies. The launchers alone can bootstrap the main application. Run setup when lock files change. The setup scripts do not install private SSIM profiles or OCR and biometric weights. See [worker provisioning](ocr_module/README.md) and [calibration](docs/SSIM_CALIBRATION.md).
 
-The OCR layer uses native `tesseract` on `PATH` or `TESSERACT_CMD` when installed, and falls back to the local Tesseract WebAssembly worker (`scripts/tesseract-worker.cjs`) using `.local/tessdata/eng.traineddata`. Set `TESSDATA_PREFIX` to a local language directory if using a custom installation.
+[Health](http://127.0.0.1:8000/health) checks the service. [Readiness](http://127.0.0.1:8000/ready) checks SQLite and English OCR and lists locally detected components. An inventory entry indicates packages and assets were detected. Run a synthetic screening to exercise inference. Missing components can leave individual checks unavailable even when the web app is ready.
 
-Open [readiness](http://127.0.0.1:8000/ready) to check both SQLite and a live English OCR reading. [Health](http://127.0.0.1:8000/health) checks the service. [OpenAPI JSON](http://127.0.0.1:8000/openapi.json) describes the API. To develop the UI, run the API and `npm run dev` (`npm.cmd run dev` on Windows) in separate terminals. Rebuild with `npm run build` (`npm.cmd run build` on Windows) and restart the API to serve the packaged UI.
+## Screen and review
 
-## Reviewer walkthrough
+1. Sign in as a reviewer. Select **Aadhaar Card** for two different images in front and back order, or **PAN Card** for one image. Select or drop PNG, JPG, JPEG, WEBP, BMP, GIF, AVIF, JP2, PPM, QOI, TGA, or ICO files. Each must be at most 10 MiB, 20 million pixels, 8,192 pixels per edge, at least 40 pixels per edge and at most 5 to 1 in aspect ratio.
+2. Select **Start Verification**. Keep this tab open to inspect the original. Review the **Why this document was discarded** panel (when rejected or flagged), the 3-way **OCR / QR / Local original** field table, and the 3-way **Photograph verification** matrix (Printed vs QR, Printed vs Original, QR vs Original). Expand a stage to review its measurements, evidence source and action. Use the layer selector or tamper overlay toolbar for processed and PDF-style views (`Boxes`, `Original vs Upload`, `Heatmap`, `Diff mask`, `Contours`, `Ref boxes`, `Diff (black)`, `Otsu mask`). Drag or use arrow keys to rotate, use the wheel, pinch or buttons to zoom. Flip shows the Aadhaar reverse or a neutral PAN reverse.
+3. **Cancel Verification** stops the job from committing a reading. A refresh reconnects to an active job or loads the saved result. Originals and layers do not return after reload. **Retry with reupload** links another reading to the previous attempt. **Add document to case** appends another document.
+4. Open **Review case** to inspect versions, add a note or **Record review**. Keep personal information out of all free text. **Needs review** stays in Review pending. **Escalate** places the case in Flagged. An administrator must supply a reason to clear eligible external evidence with outstanding findings. An unresolved Aadhaar OCR and QR mismatch blocks clearance for every role. Cases containing only failed or unavailable results cannot be cleared.
+5. Use **History** to search by case ID or status. The case link opens the evidence view. **Report** opens the current revision. Each external reading also links to its saved version. Choose **Print / Save PDF** and select the browser's PDF destination. External reports omit images, OCR values, QR contents and free-text notes or reasons. Protect exported copies separately.
 
-1. From **Upload**, browse for or drop `samples/passport-clean.png`. Screening starts on the same page and creates a case. **Cancel Verification** returns to the upload card. The result screen maps the redacted preview onto a rotatable document sheet. Drag to rotate, scroll or pinch to zoom, and use Reset view to restore its initial position. Use **Add document to case** and **load a sample** to add **Visa · Clean** and **Aadhaar · Clean**, then select the case in **History**. Its evidence opens in a new tab. Select **Comparison** there. The three documents share compatible printed evidence. Aadhaar is optional supporting evidence.
-2. In a new case, load **Passport · Portrait**. Expand the failed visual finding, select **Highlight region**, then **Heatmap**. The outline locates the observation and the cells show local edge density. The text and stamp samples use local background difference and matched stamp ink respectively. Zoom and scroll to inspect the image.
-3. Load **Passport · Blur**. Check the capture explanation, coverage and **Needs review** status. **Change type** and **Retry analysis** create new evidence revisions. Under **Extracted fields**, correct a supported field to see the OCR value and reviewed value together.
-4. Load **Passport · Hit**. Read the **Simulated** watchlist finding and its explicit High override. Use **Record review** to select a disposition and enter a reason. Reopen the case in **History** and select **Report** to print or save a redacted report.
+### Local reference enrollment
 
-The [captured walkthrough](docs/walkthrough/01-linked-case.png) continues through [visual evidence](docs/walkthrough/02-visual-evidence.png), [low-confidence capture](docs/walkthrough/03-inconclusive.png) and [saved human review](docs/walkthrough/04-recorded-disposition.png). The [sample outcome table](docs/DEMO_OUTCOMES.md) lists the complete catalogue, both linked cases and the unavailable-records scenario.
+To enroll original PAN or Aadhaar reference images into `.local/references/` (decoupled from `ssim_dataset/manifest.csv`, which remains a compatibility fallback):
 
-## Data and controls
+```sh
+.venv/bin/python -m scripts.enroll_reference add --profile pan --image path/to/pan_original.png
+.venv/bin/python -m scripts.enroll_reference add --front path/to/front.jpg --back path/to/back.jpg
+.venv/bin/python -m scripts.enroll_reference verify
+.venv/bin/python -m scripts.enroll_reference list
+```
 
-- Uploads accept single JPEG/PNG images up to 900 KiB, four million decoded pixels and 3,200 pixels on the longest side. A decoded pixel fingerprint must match the shipped synthetic library. Renaming an image or changing lossless metadata preserves eligibility. New graphics and recompressed images need registration as synthetic samples. The analysis uses the pixels. File names, catalogue labels and evaluation labels never enter detector decisions.
-- The supported layouts have English/Latin printed labels and fictional alignment marks. The processing path aligns and deskews the image, estimates blur, glare, resolution and crop, reads fields using Tesseract and checks supported MRZ layouts. The original pixel frame anchors overlays. Preview masking covers travel-document identifiers and the MRZ. Aadhaar and ambiguously aligned images have suppressed previews.
-- SQLite stores Fernet-authenticated encrypted analysis snapshots and redacted previews. The case index and minimized audit metadata are readable on disk. Review notes should describe synthetic evidence only. Full Aadhaar numbers are transient, raw QR strings stay in the decoder, and original uploads are discarded. The shipped QR signer is intentionally public test material. UIDAI Secure QR verification is unavailable. Both record sources are local and **Simulated**.
-- Each mutation checks the expected case version. Uploads, retries, corrections, human decisions and reports leave audit entries. Evidence revisions commit transactionally. The audit is append-only through the application. An operator with filesystem access can alter the database, replace the keys or recover encrypted records. This is a single-workstation prototype with a shared queue and an eight-hour local browser session.
-- `.env.example` lists the optional environment variables (`SCREENING_REVIEWER_PASSWORD`, `SCREENING_ADMIN_PASSWORD`, `SCREENING_RETENTION_DAYS`, `SCREENING_RECORDS`, `VISA_CHRONOLOGY_CUE`). `start.sh` and `start.bat` automatically load `.env` if present; when starting `uvicorn` manually, set them in your shell before launching (for example `set -a; source .env; set +a` in bash/zsh, or `$env:VAR = "value"` in PowerShell). Set `SCREENING_RECORDS=off` to exercise unavailable lookups. `VISA_CHRONOLOGY_CUE=1` enables the optional chronology cue. `SCREENING_DATA` changes the local storage directory, which defaults to `.local`. Keep keys, passwords and the database under the workstation user's filesystem permissions.
-- The default retention period is 30 days from case creation. Expiration runs on startup and via `.venv/bin/python -m screening.manage expire` (`.\.venv\Scripts\python.exe -m screening.manage expire` on Windows) or the admin-only API. There is no telemetry or external verification service. Disconnect the network after provisioning to run the demo offline. A real-data workflow would require separate authority and privacy, safety and operational assessment.
+### Aadhaar comparison and rejection
 
-## Reproduce and verify
+The live result shows printed OCR and decoded QR values side by side, including the OCR side and confidence, date precision, name similarity and QR format. Select a value with an eye icon to locate its source on the document. Actual values are available only with the live preview. Saved results and printable reports retain the outcomes, structured discard reasons and measurements with personal values withheld.
 
-Linux / macOS:
+| Field | Comparison |
+| --- | --- |
+| Name | Ignore case, punctuation and repeated whitespace. A remaining spelling difference rejects the submission, even with high name similarity. |
+| Birth date | Compare complete calendar dates when available. If one side provides only a year, compare only the year. |
+| Gender | Compare normalized labels. |
+| Aadhaar number | Compare the final four digits for Secure QR and masked numbers. Compare all 12 digits when both OCR and legacy XML contain them. Display only the ending. |
+| Postal PIN | Compare the postal code when the address contains one unambiguous six-digit code and the QR provides a valid PIN. |
 
-```bash
-.venv/bin/python -m screening.manage migrate
-.venv/bin/python -m screening.manage seed
-npm run build
-.venv/bin/python -m pytest -q
-npm run test:e2e
+A single mismatch marks stages 10 and 13 failed. The assessment carries `DISCREPANCY_DETECTED` and `rejected=true`. The document is **Rejected** and the case appears in Flagged. Missing, invalid or unreadable data cannot establish agreement or a mismatch. A rejection can result from OCR error and does not establish fraud. Matching fields do not verify the issuer signature.
+
+Use **Retry with reupload** on the affected version to rescan both sides. An unrelated upload cannot clear the block. The linked rescan must pass the comparison including the previously mismatched fields at the necessary precision. The earlier rejection remains in history. Normal review requirements still apply.
+
+### Synthetic demo
+
+Select **Synthetic demo** on a fresh upload page. Load **Passport · Clean**, then add **Visa · Clean** to the case and open **Comparison** in the evidence tab. Try **Passport · Portrait** to inspect a highlighted region or **Passport · Hit** to see a simulated lookup. The demo accepts registered sample pixels only, with a 900 KiB limit. Its fictional records, test signer, triage score and redacted previews are confined to demo evidence. See the [sample outcomes](docs/DEMO_OUTCOMES.md).
+
+## Data and security
+
+- The default worker uses a private process pipe. Document processing stays local. No live issuer or registry call is made. Do not expose this workstation to a network. Use the production build for review. For UI development only, use `npm run dev` with the app running on port 8000.
+- The default data directory is `.local`. Use a dedicated private directory for `SCREENING_DATA`. Snapshot bodies use Fernet encryption. Case IDs, job state, timestamps, reviewer IDs, sessions stored as token hashes and audit metadata are indexed in SQLite. A local user who controls the directory can access both database and key. Restrict OS accounts, backups and Windows ACLs accordingly.
+- Original external images are transient. Preview URLs are scoped to the current document. Derived layers are fetched once by the submitting account from a bounded five-minute cache. OPANqr can write intermediate files in a temporary directory which the worker supervisor removes. No external documents, raw QR strings or face embeddings belong in logs or Git.
+- Configure unique lowercase usernames in `SCREENING_REVIEWERS`, separated by commas. Set `SCREENING_<UPPERCASE_USERNAME>_PASSWORD` privately or generate local credentials. Keep the default `reviewer` account enabled to retain reviewer access to its legacy cases. Administrators can access all cases. Logout revokes the session. Sessions expire after eight hours. Use `SCREENING_SECURE_COOKIE=1` with HTTPS.
+- See [.env.example](.env.example). Set `SCREENING_RECORDS=off` to disable simulated lookups and `VISA_CHRONOLOGY_CUE=1` for the optional demo cue. For immediate expiry of cases beyond the configured retention period, use `.venv/bin/python -m screening.manage expire`.
+- SSIM uses the local reference index and version-matched calibration. Current generic header thresholds are disabled (the attached paper's `(250, 160)` resize, `"45"` / `>= 80%` cutoffs, and `requests` scraping are intentionally excluded; the optional VGG-16 advisory is deferred until a larger multi-identity dataset is available). Face comparison runs ArcFace-only cleanly (`adaface.enabled: false` until weights are installed) with provisional uncalibrated thresholds. Only supported PAN v2 signatures are checked. Aadhaar signature verification is unavailable. See the [implementation audit and validation results](docs/WORKSTATION_AUDIT.md).
+
+## Verify changes
+
+```sh
+.venv/bin/python -m pytest -q tests
+.venv/bin/python -m pytest -q tests/test_ssim.py
+.venv-ocr/bin/python -m pytest -q -rs ocr_module/tests
 .venv/bin/python scripts/check_demo_outcomes.py
-.venv/bin/python scripts/benchmark.py
+npx tsc --noEmit
+npm run build
+npm run test:e2e
+npm audit
+uv pip check --python .venv/bin/python
+uv pip check --python .venv-ocr/bin/python
+uvx pip-audit --path .venv/lib/python*/site-packages --progress-spinner off
+uvx pip-audit --path .venv-ocr/lib/python*/site-packages --progress-spinner off
 ```
 
-Windows (PowerShell):
-
-```powershell
-.\.venv\Scripts\python.exe -m screening.manage migrate
-.\.venv\Scripts\python.exe -m screening.manage seed
-npm.cmd run build
-.\.venv\Scripts\python.exe -m pytest -q
-npm.cmd run test:e2e
-.\.venv\Scripts\python.exe scripts/check_demo_outcomes.py
-.\.venv\Scripts\python.exe scripts/benchmark.py
-```
-
-Playwright starts an isolated local service on port 8031. It uses installed Chrome on Windows or a provisioned Playwright Chromium. Set `PLAYWRIGHT_EXECUTABLE` for another local Chrome path, or run `npx playwright install chromium` during provisioning. Browser tests drive the real OCR pipeline and capture screenshots. The Python suite uses a test-only empty reader for one abstention check.
-
-The sample PNG/JPEG pack is already built. To regenerate the pack and evaluation masks on a development machine, run `.venv/bin/python scripts/generate_samples.py` (`.\.venv\Scripts\python.exe scripts/generate_samples.py` on Windows). Output is deterministic with the same font files and package versions. Keep the supplied images for reproduction of the recorded run. The `evaluation/` directory, `scripts/generate_samples.py`, and test signer are development-only and not used by the runtime server.
-
-See the [rules and scoring policy](docs/RULE_POLICY.md), [benchmark](docs/BENCHMARK.md), [raw measurements](evaluation/results.json) and [build status](BUILD_STATUS.md).
-
-## Shutdown and cleanup
-
-Press Ctrl+C in the server terminal to stop the workstation. To reset local cases and credentials, stop the server and remove `cases.sqlite`, `storage.key`, `reviewer.password`, and `admin.password` under `.local` (or your `SCREENING_DATA` directory), while preserving `.local/tessdata` for offline OCR. Removing the storage key permanently loses access to its encrypted cases. Build products, test databases and credentials are excluded from version control.
+Use the corresponding `Scripts\python.exe` and `Lib\site-packages` paths on Windows. The optional audit commands require uv and network access for package advisories. Playwright starts an isolated server on port 8031. It uses installed Google Chrome where detected, or Playwright Chromium. Override with `PLAYWRIGHT_EXECUTABLE`. The external OCR tests require cached local models. Test screenshots in `.local/walkthrough` use synthetic fixtures.

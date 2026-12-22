@@ -10,17 +10,17 @@ opencv-python-headless==4.10.0.84
 # For PAN WeChatQRCode support (supersedes headless when both are installed):
 opencv-contrib-python==4.10.0.84
 numpy==1.26.4
-pillow==11.0.0
+pillow==13.0.0
 pydantic==2.9.2
 rapidfuzz==3.10.1
 pyzbar==0.1.9
 zxing-cpp==3.2.2
 qrcode==8.2
 scikit-image==0.26.0
-pytest==8.3.4
-fastapi==0.115.6
+pytest==9.2.0
+fastapi==0.165.0
 uvicorn==0.32.1
-python-multipart==0.0.20
+python-multipart==0.0.34
 httpx==0.28.1
 
 # OPANqr (third_party/OPANqr, pinned commit 443820f) dependencies:
@@ -30,13 +30,12 @@ click==8.5.1
 bitstring==4.3.1
 ecdsa==0.19.2
 
-# Optional (requires native libzbar; install with --no-deps to keep numpy==1.26.4):
-#   pyaadhaar==2.0.2
+
 
 # Face comparison (SCRFD detection + ArcFace; AdaFace ONNX uses onnxruntime)
 onnxruntime==1.20.1
 insightface==0.7.3
-onnx==1.17.0
+onnx==1.24.0
 matplotlib==3.9.2
 # Optional for AdaFace PyTorch (.ckpt) checkpoints only (CPU wheel):
 #   pip install torch==2.16.0+cpu torchvision==0.29.2+cpu --index-url https://download.pytorch.org/whl/cpu
@@ -47,3 +46,12 @@ paddleocr==3.2.0
 
 # Fallback OCR backend (English + Hindi: ['en', 'hi']):
 easyocr==1.7.2
+
+certifi==2026.11.20
+httpcore2==2.18.1
+httpx2==2.18.1
+idna==3.22
+requests==2.34.2
+setuptools==84.2.1
+starlette==1.10.0
+urllib3==2.8.1

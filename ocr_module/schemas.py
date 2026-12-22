@@ -126,7 +126,8 @@ class QRFieldMatch(BaseModel):
 
     ocr: str | None = None
     qr: str | None = None
-    status: str  # MATCH | FUZZY_MATCH | MISMATCH | MISSING
+    status: str  # MATCH | MISMATCH | MISSING | INVALID
+    full_uid_compared: bool = False
     score: float | None = None
 
 

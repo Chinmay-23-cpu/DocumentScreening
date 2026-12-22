@@ -14,6 +14,7 @@ test("preferences carry through guest, sign-in and screening",async({page})=>{
   await page.reload();
   await expect(page.getByRole("heading",{name:"ದಾಖಲೆ ಸ್ವೀಕಾರ ಮತ್ತು ದೃಢೀಕರಣ"})).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme","light");
+  await page.locator(".demo-row button").click();
   await page.getByRole("button",{name:"ಮಾದರಿ ಲೋಡ್ ಮಾಡಿ"}).click();
   await page.getByLabel("ಮಾದರಿ",{exact:true}).selectOption("passport-portrait");
   await page.getByRole("button",{name:"ಮಾದರಿ ಪರಿಶೀಲಿಸಿ"}).click();

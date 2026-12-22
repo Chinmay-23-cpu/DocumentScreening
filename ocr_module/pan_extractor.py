@@ -10,7 +10,6 @@ from typing import Any, Sequence
 import cv2
 import numpy as np
 
-from .pan_debug import mask_pan_for_log
 from .schemas import (
     BBox,
     ExtractedField,
@@ -161,7 +160,7 @@ def _extract_pan_number(
                         ),
                         checks,
                     )
-                logger.info("Extracted PAN: %s", mask_pan_for_log(fixed))
+                logger.info("Extracted PAN: [redacted]")
                 return ExtractedField(value=fixed, conf=tok.conf, bbox=tok.bbox), checks
 
     if invalid_candidate is not None:

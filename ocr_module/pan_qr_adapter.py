@@ -87,33 +87,23 @@ def _sanitize_error_message(text: str | None, max_len: int = 240) -> str:
 
 
 def _decode_webp_to_png(webp_path: Path) -> tuple[bytes | None, tuple[int, int] | None, str | None]:
-    """Decode OPANqr image.webp using PIL (fallback OpenCV) and re-encode as PNG."""
+    """Decode OPANqr image.webp using bounded PIL decoding and re-encode as PNG."""
     if not webp_path.is_file():
         return None, None, "QR_PHOTO_MISSING"
     try:
         raw = webp_path.read_bytes()
         if not raw:
             return None, None, "QR_PHOTO_CORRUPT"
-        try:
-            with Image.open(io.BytesIO(raw)) as pil_img:
-                pil_img.load()
-                rgb = pil_img.convert("RGB")
-                width, height = rgb.size
-                if width <= 0 or height <= 0:
-                    return None, None, "QR_PHOTO_CORRUPT"
-                out = io.BytesIO()
-                rgb.save(out, format="PNG")
-                return out.getvalue(), (int(width), int(height)), None
-        except Exception:
-            arr = np.frombuffer(raw, dtype=np.uint8)
-            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-            if img is None or img.size == 0:
+        with Image.open(io.BytesIO(raw)) as pil_img:
+            if max(pil_img.size)>2048:return None,None,"QR_PHOTO_CORRUPT"
+            pil_img.load()
+            rgb = pil_img.convert("RGB")
+            width, height = rgb.size
+            if width <= 0 or height <= 0:
                 return None, None, "QR_PHOTO_CORRUPT"
-            height, width = img.shape[:2]
-            ok, buf = cv2.imencode(".png", img)
-            if not ok:
-                return None, None, "QR_PHOTO_CORRUPT"
-            return buf.tobytes(), (int(width), int(height)), None
+            out = io.BytesIO()
+            rgb.save(out, format="PNG")
+            return out.getvalue(), (int(width), int(height)), None
     except Exception:
         return None, None, "QR_PHOTO_CORRUPT"
 
@@ -316,6 +306,8 @@ def decode_v2_string(
         payload_file.write_text(cleaned, encoding="utf-8")
 
         try:
+            from .evidence import stage
+            stage(9)
             proc = _run_opanqr_subprocess(
                 main_py, payload_file, tmp_dir, verify=True, timeout_s=timeout_s
             )
@@ -528,7 +520,7 @@ def decode(
     timeout_s: float = _SUBPROCESS_TIMEOUT_S,
 ) -> PanQrResult:
     """Decode and verify a PAN QR directly from a BGR card image. Never raises."""
-    del debug_qr  # Debug printing is centralized in pan_debug.py.
+    del debug_qr  # Diagnostic logging never reveals identity data.
     try:
         dec: QrDecodeResult = decode_qr_image(image_bgr, time_budget_s=time_budget_s)
         meta: dict[str, Any] = {

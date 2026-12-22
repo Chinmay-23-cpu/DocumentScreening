@@ -2,12 +2,13 @@ import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 
-const shots=path.resolve("docs","walkthrough");
+const shots=path.resolve(".local","walkthrough");
 async function shot(page:Page,name:string){mkdirSync(shots,{recursive:true});await page.screenshot({path:path.join(shots,name+".png")})}
 async function newCase(page:Page){
   await page.getByRole("button",{name:"Review pending",exact:true}).first().click();
   await page.getByRole("button",{name:"New case"}).click();
   await expect(page).toHaveURL(/#C-/);
+  await page.getByRole("button",{name:"Synthetic demo"}).click();
   await expect(page.getByRole("button",{name:"Browse Secure Files"})).toBeEnabled();
 }
 async function openEvidence(page:Page, section:string) {
@@ -16,10 +17,10 @@ async function openEvidence(page:Page, section:string) {
   await page.getByRole("button",{name:section,exact:true}).click();
   const row = page.getByRole("row").filter({has:page.getByRole("link",{name:cid})});
   const popup = page.waitForEvent("popup");
-  await row.click();
+  await row.getByRole("link", { name: cid }).click();
   const evidence = await popup;
   await expect(evidence.getByRole("heading",{name:"Case evidence",exact:true})).toBeVisible();
-  await expect(evidence.getByRole("heading",{name:"Case "+cid,exact:true})).toBeVisible();
+  await expect(evidence.getByRole("heading",{name:new RegExp("^Case "+cid+"\\b")})).toBeVisible();
   await expect(page.getByRole("heading",{name:section,exact:true})).toBeVisible();
   await page.goBack();
   await expect(page.getByRole("button",{name:"Add document to case"})).toBeVisible();
@@ -28,6 +29,7 @@ async function openEvidence(page:Page, section:string) {
 async function sample(page:Page,id:string){
   const add = page.getByRole("button",{name:"Add document to case"});
   if (await add.isVisible()) await add.click();
+  if(await page.getByRole("button",{name:"Synthetic demo"}).isVisible())await page.getByRole("button",{name:"Synthetic demo"}).click();
   await page.getByRole("button",{name:"load a sample"}).click();
   await page.getByLabel("Sample",{exact:true}).selectOption(id);
   await page.getByRole("button",{name:"Screen sample"}).click();
@@ -43,6 +45,7 @@ test.beforeEach(async({page})=>{
 });
 test("real OCR, linked evidence, human correction, reload and redacted report",async({page})=>{
   await expect(page.getByRole("region",{name:"Screening result"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Synthetic demo"}).click();
   await page.getByLabel("Image file").setInputFiles(path.resolve("samples/passport-clean.png"));
   await expect(page.getByRole("region",{name:"Screening result"})).toBeVisible({timeout:90000});
   const front=page.getByRole("img",{name:"Passport redacted document front"});
@@ -186,6 +189,7 @@ test("workspace fits desktop and mobile and rejects unsupported input inline",as
   await expect(page.getByText("AI Engine Online")).toHaveCount(0);
   await expect(page.getByText("900 KiB max")).toHaveCount(0);
   await page.screenshot({path:testInfo.outputPath("workspace-desktop.png")});
+  await page.getByRole("button",{name:"Synthetic demo"}).click();
   for (const width of [768,390,320]) {
     await page.setViewportSize({width,height:844});
     await expect(page.getByRole("button",{name:"Browse Secure Files"})).toBeVisible();
@@ -207,6 +211,7 @@ test("upload, processing and result occupy the same workspace",async({page},test
     await gate;
     await route.continue();
   });
+  await page.getByRole("button",{name:"Synthetic demo"}).click();
   await page.getByLabel("Image file").setInputFiles(path.resolve("samples/passport-clean.png"));
   try {
     await expect(page.getByRole("heading",{name:"Document Processing & AI Verification"})).toBeVisible();
@@ -227,6 +232,7 @@ test("cancel restores upload and the same case accepts another document",async({
   // Hold transmission until the browser aborts the upload.
   await page.route(upload, () => {});
   const submitted = page.waitForRequest(request=>request.url().includes("/upload?"));
+  await page.getByRole("button",{name:"Synthetic demo"}).click();
   await page.getByLabel("Image file").setInputFiles(path.resolve("samples/passport-clean.png"));
   const request=await submitted;
   const url=page.url();
@@ -249,7 +255,7 @@ test("sidebar preference, case skeleton and inline sample transition",async({pag
   await page.getByRole("button",{name:"Collapse sidebar"}).click();
   let releaseList!:()=>void;
   const listGate=new Promise<void>(resolve=>{releaseList=resolve;});
-  await page.route("**/api/cases?view=history",async route=>{await listGate;await route.continue();});
+  await page.route("**/api/cases?view=history*",async route=>{await listGate;await route.continue();});
   await page.getByRole("button",{name:"History",exact:true}).click();
   try {
     await expect(page.locator(".preview-list")).toBeVisible();
@@ -258,6 +264,7 @@ test("sidebar preference, case skeleton and inline sample transition",async({pag
   await expect(page.locator(".preview-list")).toHaveCount(0);
   await page.getByRole("button",{name:"Upload",exact:true}).click();
   await page.getByRole("button",{name:"Expand sidebar"}).click();
+  if(await page.getByRole("button",{name:"Synthetic demo"}).isVisible())await page.getByRole("button",{name:"Synthetic demo"}).click();
   await page.getByRole("button",{name:"load a sample"}).click();
   let releaseSample!:()=>void;
   const sampleGate=new Promise<void>(resolve=>{releaseSample=resolve;});

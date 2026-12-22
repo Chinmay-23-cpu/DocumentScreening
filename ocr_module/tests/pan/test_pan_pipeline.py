@@ -120,13 +120,10 @@ def test_pan_pipeline_clean_tampered_name_and_dob(
             debug_qr=debug_qr,
         )
 
-    # 1. Clean card with DEBUG_QR=1 -> verifies debug summary prints safely without raw string.
+    # 1. Clean card with DEBUG_QR=1 -> verify that sensitive diagnostics stay disabled.
     res_clean = _run_with_fields("PRIYA SHARMA", "22/03/1995", debug_qr=True)
     captured = capsys.readouterr().out
-    assert "=== DEBUG_QR PAN ===" in captured
-    assert qr_string not in captured
-    assert str(len(qr_string)) in captured
-
+    assert not captured
     assert res_clean["doc_type"] == "PAN"
     assert "qr_match" not in res_clean
     assert res_clean["qr"]["status"] == "OK"

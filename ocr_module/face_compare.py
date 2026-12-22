@@ -18,7 +18,6 @@ from .schemas import BBox
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path(__file__).parent / "config.json"
-_DEBUG_OUT_DIR = Path("debug_out")
 _BASE_DIR = Path(__file__).parent
 
 
@@ -48,12 +47,6 @@ def load_face_config(config_path: str | Path | None = None) -> dict[str, Any]:
     path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
     with path.open("r", encoding="utf-8") as fh:
         return json.load(fh)
-
-
-def _is_debug_qr(explicit: bool | None = None) -> bool:
-    if explicit is not None:
-        return explicit
-    return os.getenv("DEBUG_QR", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _resolve_path(raw: str) -> Path:
@@ -200,48 +193,28 @@ def _encode_thumbnail_data_url(image: np.ndarray | None, max_side: int = 160) ->
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
 
-def _save_debug_images(
-    aligned_card: np.ndarray,
-    degraded_card: np.ndarray,
-    aligned_qr: np.ndarray,
-    result: dict[str, Any],
-    qr_native_shape: tuple[int, int],
-) -> None:
-    """Save aligned/degraded comparison crops to ./debug_out/ when DEBUG_QR=1."""
-    _DEBUG_OUT_DIR.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(_DEBUG_OUT_DIR / "aligned_card.png"), aligned_card)
-    cv2.imwrite(str(_DEBUG_OUT_DIR / "degraded_card.png"), degraded_card)
-    cv2.imwrite(str(_DEBUG_OUT_DIR / "aligned_qr.png"), aligned_qr)
-
-    def _tile(img: np.ndarray, label: str) -> np.ndarray:
-        canvas = cv2.copyMakeBorder(img, 24, 4, 4, 4, cv2.BORDER_CONSTANT, value=(24, 28, 34))
-        cv2.putText(canvas, label, (8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (235, 240, 246), 1)
-        return canvas
-
-    strip = np.hstack([
-        _tile(aligned_card, "card_orig"),
-        _tile(degraded_card, "card_degr"),
-        _tile(aligned_qr, "qr_aligned"),
-    ])
-    cv2.imwrite(str(_DEBUG_OUT_DIR / "side_by_side.png"), strip)
-    h, w = qr_native_shape
-    print(
-        f"[DEBUG_QR face_compare] qr_native={w}x{h} (aspect={w / max(1, h):.4f}) "
-        f"adaface={result['score_adaface']} arcface={result['score_arcface']} "
-        f"combined={result['combined']} status={result['status']} "
-        f"flags={result['quality_flags']}"
-    )
+def _cpu_model(path: Path):
+    # Bound inference threads so the detector and embedder do not starve OCR,
+    # and keep InsightFace's provider banner off stdout.
+    import contextlib
+    import sys
+    from insightface.model_zoo.model_zoo import ModelRouter
+    import onnxruntime as ort
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 2
+    options.inter_op_num_threads = 1
+    with contextlib.redirect_stdout(sys.stderr):
+        return ModelRouter(str(path)).get_model(sess_options=options, providers=["CPUExecutionProvider"])
 
 
 class SCRFDDetector:
     """Offline InsightFace SCRFD detector loaded directly from local .onnx files."""
 
     def __init__(self, det_onnx_path: Path, det_size: tuple[int, int] = (640, 640)) -> None:
-        from insightface.model_zoo import get_model  # type: ignore[import-not-found]
         from insightface.utils import face_align  # type: ignore[import-not-found]
 
         self._face_align = face_align
-        self._det = get_model(str(det_onnx_path), providers=["CPUExecutionProvider"])
+        self._det = _cpu_model(det_onnx_path)
         self._det.prepare(ctx_id=-1, input_size=det_size, det_thresh=0.5)
         self._det_size = det_size
 
@@ -325,10 +298,9 @@ class ArcFaceEmbedder:
     name = "arcface"
 
     def __init__(self, rec_onnx_path: Path) -> None:
-        from insightface.model_zoo import get_model  # type: ignore[import-not-found]
 
         self.model_path = rec_onnx_path
-        self._model = get_model(str(rec_onnx_path), providers=["CPUExecutionProvider"])
+        self._model = _cpu_model(rec_onnx_path)
         self._model.prepare(ctx_id=-1)
 
     def embed(self, aligned_bgr_112: np.ndarray) -> np.ndarray:
@@ -445,7 +417,7 @@ def _load_local_models(cfg: dict[str, Any]) -> tuple[SCRFDDetector | None, dict[
         try:
             detector = SCRFDDetector(det_path, det_size=det_size)
         except Exception as exc:
-            logger.warning("Failed to load local SCRFD detector: %s", exc)
+            logger.warning("Local face component unavailable.")
             flags.append("DETECTOR_UNAVAILABLE")
     else:
         flags.append("DETECTOR_UNAVAILABLE")
@@ -461,7 +433,7 @@ def _load_local_models(cfg: dict[str, Any]) -> tuple[SCRFDDetector | None, dict[
             try:
                 embedders["arcface"] = ArcFaceEmbedder(rec_path)
             except Exception as exc:
-                logger.warning("Failed to load local ArcFace model: %s", exc)
+                logger.warning("Local face component unavailable.")
                 flags.append("ARCFACE_UNAVAILABLE")
         else:
             flags.append("ARCFACE_UNAVAILABLE")
@@ -472,7 +444,7 @@ def _load_local_models(cfg: dict[str, Any]) -> tuple[SCRFDDetector | None, dict[
         try:
             embedders["adaface"] = AdaFaceEmbedder(onnx_path=onnx_p, checkpoint_path=ckpt_p)
         except Exception as exc:
-            logger.info("AdaFace unavailable (%s); continuing with available models.", exc)
+            logger.info("Local face component unavailable.")
             flags.append("ADAFACE_UNAVAILABLE")
 
     result = (detector, embedders, flags)
@@ -496,7 +468,7 @@ def _maybe_restore_qr_face(qr_img: np.ndarray, cfg: dict[str, Any]) -> tuple[np.
         if restored is not None and restored.size > 0:
             return restored, None
     except Exception as exc:
-        logger.warning("Optional face restoration failed: %s", exc)
+        logger.warning("Local face component unavailable.")
         return None, "RESTORATION_FAILED"
     return None, "RESTORATION_FAILED"
 
@@ -572,7 +544,6 @@ def compare_faces(
     """Compare card portrait vs QR-embedded portrait with alignment and domain matching."""
     cfg = config if config is not None else load_face_config(config_path)
     quality_flags: list[str] = []
-    debug = _is_debug_qr(debug_qr)
 
     if qr_photo is None or qr_photo.size == 0:
         quality_flags.append("QR_PHOTO_MISSING")
@@ -581,6 +552,7 @@ def compare_faces(
             "score_arcface": None,
             "combined": None,
             "status": "PHOTO_NOT_FOUND",
+            "abstention_reason": "QR_PHOTO_MISSING",
             "quality_flags": quality_flags,
             "variant_used": {},
             "card_photo": None,
@@ -589,8 +561,6 @@ def compare_faces(
         }
 
     qr_h, qr_w = qr_photo.shape[:2]
-    if debug:
-        print(f"[DEBUG_QR face_compare] decoded QR photo: {qr_w}x{qr_h} (aspect={qr_w / max(1, qr_h):.4f})")
 
     if detector is None or embedders is None:
         loaded_det, loaded_embs, model_flags = _load_local_models(cfg)
@@ -613,6 +583,7 @@ def compare_faces(
             "score_arcface": None,
             "combined": None,
             "status": "PHOTO_NOT_FOUND",
+            "abstention_reason": "DETECTOR_UNAVAILABLE",
             "quality_flags": quality_flags,
             "variant_used": {},
             "card_photo": None,
@@ -639,6 +610,7 @@ def compare_faces(
             "score_arcface": None,
             "combined": None,
             "status": "PHOTO_NOT_FOUND",
+            "abstention_reason": "CARD_FACE_NOT_FOUND",
             "quality_flags": quality_flags,
             "variant_used": {},
             "card_photo": None,
@@ -663,6 +635,7 @@ def compare_faces(
             "score_arcface": None,
             "combined": None,
             "status": "PHOTO_NOT_FOUND",
+            "abstention_reason": "QR_FACE_NOT_FOUND",
             "quality_flags": quality_flags,
             "variant_used": {},
             "card_photo": _encode_thumbnail_data_url(card_aligned.aligned_112),
@@ -697,6 +670,7 @@ def compare_faces(
             "score_arcface": None,
             "combined": None,
             "status": "UNCERTAIN",
+            "abstention_reason": "NO_RECOGNITION_MODEL",
             "quality_flags": quality_flags,
             "variant_used": {},
             "quality": {"qr": qr_quality, "card": card_quality},
@@ -723,7 +697,7 @@ def compare_faces(
             "without_restoration": {"adaface": s_ada, "arcface": s_arc, "combined": combined},
             "with_restoration": {"adaface": r_ada, "arcface": r_arc, "combined": r_comb, "variant_used": r_var},
         }
-        logger.info("Restoration experiment scores: %s", restoration_info)
+        logger.info("Local restoration experiment completed.")
         s_ada, s_arc, combined, variant_used = r_ada, r_arc, r_comb, r_var
         quality_flags.append("RESTORATION_APPLIED")
 
@@ -735,30 +709,200 @@ def compare_faces(
         combined, t_high, t_low, margin, bool(qr_quality["low_quality"])
     )
 
-    card_display = _crop_with_margin(card_image, card_aligned.bbox)
+    if qr_aligned.used_fallback or card_quality["low_quality"]:
+        status = "UNCERTAIN"
+    if card_quality["low_quality"]:
+        quality_flags.append("LOW_CARD_QUALITY")
     result: dict[str, Any] = {
         "score_adaface": s_ada,
         "score_arcface": s_arc,
         "combined": combined,
         "status": status,
+        "abstention_reason": None,
         "quality_flags": quality_flags,
         "variant_used": variant_used,
         "quality": {"qr": qr_quality, "card": card_quality},
         "thresholds_used": {"T_high": round(eff_high, 4), "T_low": round(eff_low, 4)},
         "card_bbox": list(card_aligned.bbox) if card_aligned.bbox else None,
-        "card_photo": _encode_thumbnail_data_url(card_display),
-        "qr_photo": _encode_thumbnail_data_url(qr_upscaled),
+        "qr_size": [qr_w, qr_h],
+        "scale": round(qr_scale, 3),
+        "aligned_size": 112,
+        "card_photo": _encode_thumbnail_data_url(card_aligned.aligned_112),
+        "qr_photo": _encode_thumbnail_data_url(qr_aligned.aligned_112),
         "note": "Similarity signal only; combine with OCR/QR checks. Never a standalone forgery verdict.",
     }
     if restoration_info is not None:
         result["restoration"] = restoration_info
 
-    if debug:
-        _save_debug_images(
-            card_aligned.aligned_112,
-            card_degraded,
-            qr_aligned.aligned_112,
-            result,
-            (qr_h, qr_w),
-        )
     return result
+
+
+def compare_face_pair(
+    image_a: np.ndarray | None,
+    image_b: np.ndarray | None,
+    *,
+    mode: str = "card_to_qr",
+    config: dict[str, Any] | None = None,
+    config_path: str | Path | None = None,
+    detector: Any | None = None,
+    embedders: dict[str, FaceEmbedder] | None = None,
+) -> dict[str, Any]:
+    """Compare two face images in card_to_qr, card_to_card, or qr_to_qr mode."""
+    if mode == "card_to_qr":
+        if image_a is None or image_a.size == 0:
+            return {
+                "score_adaface": None,
+                "score_arcface": None,
+                "combined": None,
+                "status": "PHOTO_NOT_FOUND",
+                "abstention_reason": "CARD_IMAGE_MISSING",
+                "quality_flags": ["CARD_IMAGE_MISSING"],
+            }
+        return compare_faces(
+            image_a,
+            image_b,
+            config=config,
+            config_path=config_path,
+            detector=detector,
+            embedders=embedders,
+        )
+
+    if mode not in {"card_to_card", "qr_to_qr"}:
+        raise ValueError(f"Unsupported face comparison mode: {mode}")
+
+    cfg = config if config is not None else load_face_config(config_path)
+    quality_flags: list[str] = []
+    if image_a is None or image_a.size == 0 or image_b is None or image_b.size == 0:
+        reason = "REFERENCE_PHOTO_MISSING" if (image_b is None or image_b.size == 0) else "UPLOAD_PHOTO_MISSING"
+        quality_flags.append(reason)
+        return {
+            "score_adaface": None,
+            "score_arcface": None,
+            "combined": None,
+            "status": "PHOTO_NOT_FOUND",
+            "abstention_reason": reason,
+            "quality_flags": quality_flags,
+        }
+
+    if detector is None or embedders is None:
+        loaded_det, loaded_embs, model_flags = _load_local_models(cfg)
+        quality_flags.extend(model_flags)
+        if detector is None:
+            detector = loaded_det
+        if embedders is None:
+            embedders = loaded_embs
+
+    if detector is None:
+        quality_flags.append("DETECTOR_UNAVAILABLE")
+        return {
+            "score_adaface": None,
+            "score_arcface": None,
+            "combined": None,
+            "status": "PHOTO_NOT_FOUND",
+            "abstention_reason": "DETECTOR_UNAVAILABLE",
+            "quality_flags": quality_flags,
+        }
+
+    models_cfg = cfg.get("models", {})
+    arc_cfg = models_cfg.get("arcface", {})
+    dom_cfg = cfg.get("domain_matching", {})
+    qual_cfg = cfg.get("quality", {})
+    thr_cfg = cfg.get("thresholds", {})
+    det_thresh = float(arc_cfg.get("det_thresh", 0.5))
+    qr_low_thresh = float(arc_cfg.get("qr_low_det_thresh", 0.15))
+
+    is_qr = mode == "qr_to_qr"
+    if is_qr:
+        target_min = int(dom_cfg.get("qr_upscale_target_min_side", 160))
+        max_fac = float(dom_cfg.get("qr_upscale_max_factor", 4.0))
+        proc_a, scale_a = upscale_qr_preserving_aspect(image_a, target_min_side=target_min, max_factor=max_fac)
+        proc_b, scale_b = upscale_qr_preserving_aspect(image_b, target_min_side=target_min, max_factor=max_fac)
+    else:
+        proc_a, scale_a = image_a, 1.0
+        proc_b, scale_b = image_b, 1.0
+
+    aligned_a = detector.detect_and_align(
+        proc_a, det_thresh=det_thresh, is_qr=is_qr, qr_low_thresh=qr_low_thresh, scale_from_native=scale_a
+    )
+    if aligned_a.aligned_112 is None:
+        code = "UPLOAD_FACE_NOT_FOUND"
+        quality_flags.append(code)
+        return {
+            "score_adaface": None,
+            "score_arcface": None,
+            "combined": None,
+            "status": "PHOTO_NOT_FOUND",
+            "abstention_reason": code,
+            "quality_flags": quality_flags,
+        }
+
+    aligned_b = detector.detect_and_align(
+        proc_b, det_thresh=det_thresh, is_qr=is_qr, qr_low_thresh=qr_low_thresh, scale_from_native=scale_b
+    )
+    if aligned_b.aligned_112 is None:
+        code = "REFERENCE_FACE_NOT_FOUND"
+        quality_flags.append(code)
+        return {
+            "score_adaface": None,
+            "score_arcface": None,
+            "combined": None,
+            "status": "PHOTO_NOT_FOUND",
+            "abstention_reason": code,
+            "quality_flags": quality_flags,
+        }
+
+    if aligned_a.used_fallback or aligned_b.used_fallback:
+        quality_flags.append("ALIGNMENT_FALLBACK")
+
+    if not embedders:
+        quality_flags.append("NO_RECOGNITION_MODEL")
+        return {
+            "score_adaface": None,
+            "score_arcface": None,
+            "combined": None,
+            "status": "UNCERTAIN",
+            "abstention_reason": "NO_RECOGNITION_MODEL",
+            "quality_flags": quality_flags,
+            "photo_b": _encode_thumbnail_data_url(aligned_b.aligned_112),
+        }
+
+    per_model: dict[str, float] = {}
+    weights: dict[str, float] = {}
+    for name, emb_model in embedders.items():
+        ea = embed_with_flip(emb_model, aligned_a.aligned_112)
+        eb = embed_with_flip(emb_model, aligned_b.aligned_112)
+        per_model[name] = _cosine_similarity(ea, eb)
+        weights[name] = float(models_cfg.get(name, {}).get("weight", 1.0))
+
+    total_w = sum(weights.values()) or 1.0
+    combined = round(float(sum(per_model[k] * (weights[k] / total_w) for k in per_model)), 4)
+    s_ada = round(per_model["adaface"], 4) if "adaface" in per_model else None
+    s_arc = round(per_model["arcface"], 4) if "arcface" in per_model else None
+
+    qual_a = estimate_quality(image_a if is_qr else aligned_a.aligned_112, aligned_a.native_face_px, aligned_a.det_conf, qual_cfg)
+    qual_b = estimate_quality(image_b if is_qr else aligned_b.aligned_112, aligned_b.native_face_px, aligned_b.det_conf, qual_cfg)
+    low_q = bool(is_qr and (qual_a["low_quality"] or qual_b["low_quality"]))
+    if low_q:
+        quality_flags.append("LOW_QR_QUALITY")
+
+    t_high = float(thr_cfg.get("T_high", 0.45))
+    t_low = float(thr_cfg.get("T_low", 0.25))
+    margin = float(thr_cfg.get("uncertain_margin_low_quality", 0.1))
+    status, eff_high, eff_low = _decide_status(combined, t_high, t_low, margin, low_q)
+    if aligned_a.used_fallback or aligned_b.used_fallback:
+        status = "UNCERTAIN"
+
+    return {
+        "mode": mode,
+        "score_adaface": s_ada,
+        "score_arcface": s_arc,
+        "combined": combined,
+        "status": status,
+        "abstention_reason": None,
+        "exact": False,
+        "quality_flags": quality_flags,
+        "thresholds_used": {"T_high": round(eff_high, 4), "T_low": round(eff_low, 4)},
+        "aligned_size": 112,
+        "photo_a": _encode_thumbnail_data_url(aligned_a.aligned_112),
+        "photo_b": _encode_thumbnail_data_url(aligned_b.aligned_112),
+    }

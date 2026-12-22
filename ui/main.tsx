@@ -8,6 +8,7 @@ import { api,ApiError,type User,type Case,type Summary,type Evidence,type Findin
 import { Brand,Icon } from "./Icon";
 import "./style.css";
 import "./workspace.css";
+import { PipelineView,readable } from "./PipelineView";
 import { Intake } from "./Intake";
 import { GuestDashboard } from "./GuestDashboard";
 import "./appearance.css";
@@ -18,7 +19,7 @@ const shortId=(id:string)=>String(id).toUpperCase();
 const reason=(err:unknown)=>err instanceof Error?err.message:"The operation failed.";
 const path=(c:Case)=>"/cases/"+encodeURIComponent(c.id);
 const dpath=(c:Case,d:Evidence)=>path(c)+"/documents/"+encodeURIComponent(d.id);
-const tone=(value:string)=>/fail|high|escalate/i.test(value)?"danger":/review|medium|uncertain|unassessed/i.test(value)?"warn":/pass|low|clear|assessed/i.test(value)?"good":"neutral";
+const tone=(value:string)=>/fail|high|escalate|reject|tampered|flagged|discrepancy/i.test(value)?"danger":/review|medium|uncertain|unassessed|pending|processing|reupload|inconclusive/i.test(value)?"warn":/pass|low|clear|assessed|completed|verified|valid/i.test(value)?"good":"neutral";
 function Badge({value}:{value:string}){return <span className={"badge "+tone(value)}>{tr(value)}</span>}
 function Button({children,icon,onClick,primary=false,disabled=false,type="button"}:{children:ReactNode;icon?:string;onClick?:()=>void;primary?:boolean;disabled?:boolean;type?:"button"|"submit"}){
   return <button type={type} className={primary?"btn primary":"btn"} disabled={disabled} onClick={onClick}>{icon&&<Icon n={icon}/>} {children}</button>
@@ -105,10 +106,12 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
   const evidenceId = route.startsWith("evidence/") ? route.slice("evidence/".length) : "";
   const section = list?.label ?? (evidenceId ? "Case evidence" : "Upload");
   const [cases,setCases] = useState<Summary[]>([]);
+  const [reset,setReset]=useState(0);
   const [current,setCurrent] = useState<Case | null>(null);
   const [ready,setReady] = useState(!route);
   const [busy,setBusy] = useState("");
   const [error,setError] = useState("");
+  const [page,setPage]=useState(0);
   const [filter,setFilter] = useState("");
   const [collapsed,setCollapsed] = useState(()=>sessionStorage.getItem("sidebar-collapsed")==="true");
   const [navOpen,setNavOpen] = useState(false);
@@ -136,17 +139,25 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
   }
   function load() {
     void run(async () => {
-      if (list) setCases(await api<Summary[]>("/cases?view="+(route==="queue"?"pending":route)));
+      if (list) setCases(await api<Summary[]>("/cases?view="+(route==="queue"?"pending":route)+"&limit=13&offset="+page*12+"&q="+encodeURIComponent(filter)));
       else if (route) setCurrent(await api<Case>("/cases/" + encodeURIComponent(evidenceId || route)));
       setReady(true);
     });
   }
-  useEffect(() => { if (route) load(); }, []);
+  useEffect(() => { if (!list&&route) load(); }, []);
+  useEffect(()=>{
+    if(!list)return;
+    const abort=new AbortController();
+    api<Summary[]>("/cases?view="+(route==="queue"?"pending":route)+"&limit=13&offset="+page*12+"&q="+encodeURIComponent(filter),"GET",undefined,abort.signal)
+      .then(data=>{setCases(data);setReady(true)}).catch(e=>{if(!abort.signal.aborted)setError(reason(e))});
+    return ()=>abort.abort()
+  },[page,filter]);
   useEffect(() => {
     if (!list) return;
     window.addEventListener("focus",load);
-    return () => window.removeEventListener("focus",load);
-  }, [list]);
+    const interval=window.setInterval(()=>{if(!document.hidden&&cases.some(c=>c.status==="Processing"))load()},4000);
+    return () => {window.clearInterval(interval);window.removeEventListener("focus",load)};
+  }, [list,page,filter,cases]);
   useEffect(() => {
     if (!evidenceId) return;
     const previous = document.title;
@@ -172,17 +183,17 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
       signOut();
     }, "Signing out…");
   }
-  const shown=cases.filter(c=>(c.id+" "+c.status).toLowerCase().includes(filter.toLowerCase()));
+  const shown=cases;
   const processing=busy==="Screening document…";
   const descriptions: Record<string,string> = {
     History: "Browse your screening cases and recorded reviews.",
-    Flagged: "Cases escalated by a reviewer for further investigation.",
-    "Review pending": "Cases awaiting a completed reviewer decision."
+    Flagged: "Cases with detected changes, unresolved discrepancies or escalations.",
+    "Review pending": "Uploads, active checks and cases that need a rescan or further action."
   };
   function navigate(hash: string) {
     setNavOpen(false);
     if (!hash && !route && current) {
-      setCurrent(null);
+      setCurrent(null);setReset(x=>x+1);
       setError("");
       history.replaceState(null,"",location.pathname);
     } else if (hash!==route) location.hash=hash;
@@ -206,7 +217,7 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
     <main className={"work-body"+(list?" list-page":"")}>
       <header ref={heading} className={"workspace-header"+(processing?" processing-header":"")}>
         <div><h1>{tr(list || evidenceId?section:processing?"Document Processing & AI Verification":"Document Intake & Verification")}</h1>
-          {!processing&&!evidenceId&&<p>{tr(list?descriptions[section]:"Upload synthetic identity documents for local AI-assisted fraud analysis.")}</p>}</div>
+          {!processing&&!evidenceId&&(list||!current)&&<p>{tr(list?descriptions[section]:"Select a document to inspect locally.")}</p>}</div>
         <div className="work-actions"><Preferences/>{list?<Button icon="add" disabled={!!busy} onClick={()=>void run(async()=>{const c=await api<Case>("/cases","POST",{});location.hash=c.id;})}>{tr("New case")}</Button>:
           processing&&<span className="engine-status secure" role="status"><i/>{tr("Secure mode active")}</span>}</div>
       </header>
@@ -214,13 +225,18 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
       {!ready&&error&&<Button onClick={load}>{tr("Try again")}</Button>}
       <div role="status" className="sr-only">{tr(busy)}</div>
       {list?<>
-    <section className="panel"><div className="panel-head"><h2>{tr(section==="History"?"Screening cases":section+" cases")}</h2><label className="search"><Icon n="search" size={16}/><input aria-label={tr("Search cases")} placeholder={tr("Search cases")} value={filter} onChange={e=>setFilter(e.target.value)}/></label></div>
-    {!ready&&!error?<Skeleton view="list"/>:shown.length?<div className="scroll"><table><thead><tr><th>{tr("Case ID")}</th><th>{tr("Opened")}</th><th>{tr("Status")}</th><th>{tr("Version")}</th><th/></tr></thead><tbody>{shown.map(c=><tr key={c.id}><td><a className="link case-id case-log-link" href={"#evidence/"+encodeURIComponent(c.id)} target="_blank" rel="noopener noreferrer" title={tr("Open case evidence in a new tab")}>{shortId(c.id)}</a></td><td>{date(c.created_at)}</td><td><Badge value={c.status}/></td><td>v{c.version}</td><td><Icon n="next" size={16}/></td></tr>)}</tbody></table></div>:<div className="empty"><span className="empty-icon"><Icon n="folder" size={30}/></span><h3>{tr(!ready?"Loading cases":filter?"No matching cases":section==="Flagged"?"No flagged cases":section==="Review pending"?"No cases awaiting review":"No screening history")}</h3><p>{tr(filter?"Try another case ID or status.":section==="History"?"Upload a document to start a case.":descriptions[section])}</p></div>}</section>
+    <section className="panel"><div className="panel-head"><h2>{tr(section==="History"?"Screening cases":section+" cases")}</h2><label className="search"><Icon n="search" size={16}/><input aria-label={tr("Search cases")} placeholder={tr("Case, document or result")} value={filter} onChange={e=>{setPage(0);setFilter(e.target.value)}}/></label></div>
+    {!ready&&!error?<Skeleton view="list"/>:shown.length?<div className="scroll"><table><thead><tr><th>{tr("Case ID")}</th><th>Document</th><th>Last check</th><th>Verdict</th><th>Findings</th><th>{tr("Status")}</th><th>Attempts</th><th>Actions</th></tr></thead><tbody>{shown.slice(0,12).map(c=>{const verdictLabel=c.auto_decision==="VALID"?"Valid":c.auto_decision==="TAMPERED"?"Tampered":c.auto_decision==="REUPLOAD"?"Reupload required":c.verdict==="REFERENCE_MATCH"?"Valid":c.verdict==="DISCREPANCY_DETECTED"?"Tampered":c.verdict==="REUPLOAD_REQUIRED"?"Reupload required":c.verdict==="MANUAL_REVIEW"?"Inconclusive":c.verdict?readable(c.verdict):"—";return <tr key={c.id}><td><a className="link case-id case-log-link" href={"#evidence/"+encodeURIComponent(c.id)} target="_blank" rel="noopener noreferrer" title={tr("Open case evidence in a new tab")}>{shortId(c.id)}</a></td><td>{c.kind?.toUpperCase()||"—"}<small>{c.masked_reference||c.basis||""}</small></td>
+<td>{date(c.checked_at||c.created_at)}<small>{c.duration_ms!=null?(c.duration_ms/1000).toFixed(1)+" s":""}</small></td>
+<td>{c.verdict?<><Badge value={verdictLabel}/>{c.primary_discard_reason&&<small className="queue-reason">{c.primary_discard_reason}</small>}</>:"—"}</td>
+<td>{c.verdict?c.findings_count??0:"—"}</td><td><Badge value={c.status}/></td><td>v{c.version}<small>{c.attempts?c.attempts+" attempt"+(c.attempts===1?"":"s"):""}{c.rescan_resolved?" · Resolved":""}</small></td>
+<td className="row-actions"><a className="link" href={"#evidence/"+encodeURIComponent(c.id)}>Evidence</a>{c.verdict&&<a className="link" target="_blank" rel="noreferrer" href={"/api/cases/"+encodeURIComponent(c.id)+"/report?version="+c.version}>Report</a>}</td></tr>})}</tbody></table></div>:<div className="empty"><span className="empty-icon"><Icon n="folder" size={30}/></span><h3>{tr(!ready?"Loading cases":filter?"No matching cases":section==="Flagged"?"No flagged cases":section==="Review pending"?"No cases awaiting review":"No screening history")}</h3><p>{tr(filter?"Try another case ID or status.":section==="History"?"Upload a document to start a case.":descriptions[section])}</p></div>}</section>
 
+      {(page>0||cases.length>12)&&<div className="row pad"><Button disabled={!page} onClick={()=>setPage(page-1)}>Previous</Button>Page {page+1}<Button disabled={cases.length<=12} onClick={()=>setPage(page+1)}>Next</Button></div>}
       </>:ready&&evidenceId&&current?<div className="case-evidence-page">
-        {current.documents.length?<CaseView c={current} setCase={adopt} run={run} busy={!!busy}/>:
+        {current.documents.length||current.screenings?.length?<CaseView c={current} setCase={adopt} run={run} busy={!!busy}/>:
           <section className="panel empty"><h2>{tr("No documents in this case")}</h2><a className="link" href={"#"+encodeURIComponent(current.id)}>{tr("Open upload workspace")}</a></section>}
-      </div>:ready?<Intake c={current} ensureCase={ensureCase} update={adopt} run={run} busy={!!busy}/>:
+      </div>:ready?<Intake key={reset} c={current} ensureCase={ensureCase} update={adopt} run={run} busy={!!busy}/>:
         !error&&<Skeleton view="case"/>}
     </main>
   </div>;
@@ -238,15 +254,27 @@ function CaseView({c,setCase,run,busy}:{c:Case;setCase:(c:Case)=>void;run:Runner
   function highlight(box:Region|undefined,name:string){setRegion(box);setRegionLabel(name);setOverlays(true)}
   const active=doc?doc.findings:[];
   return <><section className="review-tools">
-  <div className="review-heading"><div><h2>{tr("Case")} {shortId(c.id)}</h2><small>Opened {date(c.created_at)} {tr("· Evidence v")}{c.version}</small></div>
-  <div className="row wrap"><a className="btn" href={"#"+encodeURIComponent(c.id)}><Icon n="upload"/>{tr("Open screening workspace")}</a><a className="btn" target="_blank" rel="noreferrer" href={"/api"+path(c)+"/report"}><Icon n="print"/>{tr("Report")}</a><Button primary icon="review" disabled={busy} onClick={()=>edit("review")}>{tr("Record review")}</Button></div></div>
-  <div className="case-layout"><div className="leftcol"><section className="panel"><div className="panel-head"><h2>{tr("Documents")} <span className="count">{c.documents.length}</span></h2></div>
+  <div className="review-heading"><div><h2>{tr("Case")} {shortId(c.id)} <Badge value={c.status}/></h2><small>Opened {date(c.created_at)} {tr("· Evidence v")}{c.version}{c.screenings?.length?` · ${c.screenings.length} attempt${c.screenings.length===1?"":"s"}`:""}</small></div>
+  <div className="row wrap"><a className="btn" href={"#"+encodeURIComponent(c.id)}><Icon n="upload"/>{tr("Open screening workspace")}</a><a className="btn" target="_blank" rel="noreferrer" href={"/api"+path(c)+"/report?version="+c.version}><Icon n="print"/>{tr("Report")}</a><Button primary icon="review" disabled={busy} onClick={()=>edit("review")}>{tr("Record review")}</Button></div></div>
+  {!!c.screenings?.length&&<div className="external-review">
+    {c.clearance_blocked&&<p className="conflict-count">{tr("Document rejected. Clearance requires a matching rescan.")}</p>}
+    {[...c.screenings].reverse().map((r,idx)=><details className="surface" key={r.id} open={idx===0}><summary>{idx===0?"Latest · ":"Prior attempt · "}{r.kind.toUpperCase()} · {r.assessment.masked_reference||"No ID"} · {r.assessment.verdict==="TAMPERED"?"Tampered":r.assessment.verdict==="REFERENCE_MATCH"?"Verified locally":r.assessment.rejected?tr("Rejected"):readable(r.assessment.verdict)} · v{r.version} · {date(r.at)}</summary>
+      <PipelineView reading={r} caseId={c.id} caseVersion={r.version} caseStatus={c.status}/><a className="link" target="_blank" rel="noreferrer" href={"/api"+path(c)+"/report?version="+r.version}>Report for v{r.version}</a></details>)}
+    <form className="surface review-notes" onSubmit={e=>{e.preventDefault();const reason=new FormData(e.currentTarget).get("note");e.currentTarget.reset();mutate(()=>api<Case>(path(c)+"/notes","POST",{version:c.version,reason}),"Saving note…")}}>
+      <h2>Reviewer notes</h2>{c.notes?.map((n,i)=><p key={i}>{n.actor} · {date(n.at)} · {n.text}</p>)}
+      <textarea name="note" minLength={3} maxLength={400} required aria-label="Review note" placeholder="Keep personal information out of notes."/>
+      <button className="btn" disabled={busy}>Save note</button>
+    </form>
+    <details className="surface"><summary>Activity and job history</summary>{c.events.map((event,i)=><p key={i}>v{event.version} · {event.actor} · {date(event.at)} · {event.action}</p>)}</details>
+    {c.decisions.map((d,i)=><p key={i} className="decision"><Badge value={d.disposition}/> {d.actor} · v{d.version} · {d.reason}</p>)}
+  </div>}
+  {!!c.documents.length&&<div className="case-layout"><div className="leftcol"><section className="panel"><div className="panel-head"><h2>{tr("Documents")} <span className="count">{c.documents.length}</span></h2></div>
   {doc?<><div className="doc-tabs" aria-label={tr("Select document")}>{c.documents.map((d,i)=><button aria-pressed={d.id===doc.id} key={d.id} onClick={()=>{setId(d.id);setRegion(undefined)}} className={d.id===doc.id?"chosen":""}><Icon n="doc" size={15}/>{label(d.type)} <span>{i+1}</span></button>)}</div>{doc.attempts.at(-1)?.state==="Failed"&&<Notice message={doc.attempts.at(-1)!.detail}/>}<Viewer key={doc.id} doc={doc} c={c} region={region} regionLabel={regionLabel} overlays={overlays} setOverlays={setOverlays}/><div className="viewer-foot"><span>{label(doc.type)}{doc.type==="Aadhaar"?" "+tr("· Optional supporting evidence"):""} {tr("· Analysis v")}{doc.version}</span><div className="row"><button className="link" disabled={busy} onClick={()=>{setType(doc.type);edit("type")}}>{tr("Change type")}</button><button className="link" disabled={busy} onClick={()=>mutate(()=>api<Case>(dpath(c,doc)+"/retry","POST",{version:c.version}),"Repeating image analysis…")}>{tr("Retry analysis")}</button></div></div></>:<div className="empty well"><Icon n="doc" size={36}/><h3>{tr("Add a synthetic document")}</h3><p>{tr("Choose a sample or upload a bundled PNG or JPEG to start screening.")}</p></div>}
   </section><section className="panel evidence"><div className="tabbar">{["Findings","Extracted fields","Comparison","Activity"].map(t=><button key={t} aria-pressed={tab===t} className={tab===t?"chosen":""} onClick={()=>setTab(t)}>{tr(t)}</button>)}</div>
   {tab==="Findings"?<Findings items={active} highlight={highlight} empty="Document findings appear after screening."/>:tab==="Comparison"?<Findings items={c.findings} highlight={()=>{}} empty="Add linked samples to compare supported fields."/>:tab==="Extracted fields"?<div className="fields">{doc&&Object.entries(doc.fields).length?Object.entries(doc.fields).map(([k,f])=><div className="field-row" key={k}><span>{label(k)}<small>{f.source} · {f.review_state}</small></span><div><b>{f.reviewer_value||f.normalized||f.value||"Unavailable"}</b><small>OCR {f.value||"unavailable"} {tr("· engine")} {Number(f.confidence??0).toFixed(0)}</small></div><div className="row">{f.region&&<button className="iconbtn" aria-label={"Highlight "+k} onClick={()=>highlight(f.region,label(k))}><Icon n="eye"/></button>}{["category","visa_type","stay_duration","duration","stay_days","valid_from","valid_until","expiry","nationality"].includes(k)&&<button className="iconbtn" aria-label={"Correct "+k} onClick={()=>{setField(k);setValue(f.reviewer_value||f.value);edit("correction")}}><Icon n="review"/></button>}</div></div>):<p className="subempty">{tr("Extracted values appear after OCR.")}</p>}</div>:<ul className="events">{[...c.events].reverse().map((event,i)=><li key={i}><Icon n="clock" size={15}/><div><strong>{label(event.action)}</strong><small>{event.actor} · {date(event.at)} · v{event.version}</small></div></li>)}</ul>}</section></div>
-  <aside className="rightcol"><ScorePanel score={c.score}/>{doc&&<details className="panel"><summary className="details-title">{tr("Document assessment")}</summary><ScorePanel score={doc.score} nested/></details>}<section className="panel decisions"><div className="panel-head"><h2>{tr("Reviewer disposition")}</h2></div>{c.decisions.length?[...c.decisions].reverse().map((d,i)=><div className="decision" key={i}><Badge value={d.disposition}/><p>{d.reason}</p><small>{d.actor} · {date(d.at)} {tr("· evidence v")}{d.version}</small></div>):<div className="pad"><p className="muted">{tr("Awaiting a human decision.")}</p></div>}</section></aside></div></section>
+  <aside className="rightcol"><ScorePanel score={c.score}/>{doc&&<details className="panel"><summary className="details-title">{tr("Document assessment")}</summary><ScorePanel score={doc.score} nested/></details>}<section className="panel decisions"><div className="panel-head"><h2>{tr("Reviewer disposition")}</h2></div>{c.decisions.length?[...c.decisions].reverse().map((d,i)=><div className="decision" key={i}><Badge value={d.disposition}/><p>{d.reason}</p><small>{d.actor} · {date(d.at)} {tr("· evidence v")}{d.version}</small></div>):<div className="pad"><p className="muted">{tr("Awaiting a human decision.")}</p></div>}</section></aside></div>}</section>
   {modal&&<Dialog title={({review:"Record case review",type:"Change document type",correction:"Correct extracted field"} as Record<string,string>)[modal]} close={()=>{if(!busy)setModal("")}}><form onSubmit={e=>{e.preventDefault();if(busy)return;if(modal==="review")mutate(()=>api<Case>(path(c)+"/decisions","POST",{version:c.version,disposition:decision,reason:note.trim()}),"Saving disposition…");if(modal==="type"&&doc)mutate(()=>api<Case>(dpath(c,doc),"PATCH",{version:c.version,type}),"Updating checks…");if(modal==="correction"&&doc)mutate(()=>api<Case>(dpath(c,doc),"PATCH",{version:c.version,field,value:value.trim()}),"Updating checks…")}}>
-  {modal==="review"&&<><p>{tr("Record your assessment of document evidence at version")} {c.version}.</p><label>{tr("Disposition")}<select aria-label={tr("Disposition")} value={decision} onChange={e=>setDecision(e.target.value)}>{["Needs review","Clear","Escalate"].map(s=><option key={s} value={s}>{tr(s)}</option>)}</select></label><label>{tr("Reason")}<textarea required minLength={3} maxLength={400} value={note} onChange={e=>setNote(e.target.value)} placeholder={tr("Summarize the evidence for your decision.")}/></label></>}
+  {modal==="review"&&<><p>{tr("Record your assessment of document evidence at version")} {c.version}.</p><label>{tr("Disposition")}<select aria-label={tr("Disposition")} value={decision} onChange={e=>setDecision(e.target.value)}>{(c.clearance_blocked?["Needs review","Escalate"]:["Needs review","Clear","Escalate"]).map(s=><option key={s} value={s}>{tr(s)}</option>)}</select></label><label>{tr("Reason")}<textarea required minLength={3} maxLength={400} value={note} onChange={e=>setNote(e.target.value)} placeholder={tr("Summarize the evidence for your decision.")}/></label></>}
   {modal==="type"&&<label>{tr("Document profile")}<select aria-label={tr("Document profile")} value={type} onChange={e=>setType(e.target.value)}>{["Passport","Visa","Aadhaar","Unknown"].map(s=><option key={s} value={s}>{tr(s)}</option>)}</select></label>}
   {modal==="correction"&&<><p>{tr("Original OCR ·")} {doc?.fields[field]?.value}</p><label>{label(field)}<input required maxLength={80} value={value} onChange={e=>setValue(e.target.value)}/></label></>}
   {problem&&<Notice message={problem}/>}<div className="dialog-actions"><Button disabled={busy} onClick={()=>setModal("")}>{tr("Cancel")}</Button><Button primary type="submit" disabled={busy}>{tr(busy?"Processing…":modal==="review"?"Save review":"Save change")}</Button></div></form></Dialog>}</>

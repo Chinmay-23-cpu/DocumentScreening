@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -57,39 +56,17 @@ _BASE_SECURE_FIELDS: tuple[str, ...] = (
     "vtc",
 )
 
-_FUZZY_NAME_THRESHOLD = 90.0
-
 
 class SecureQRFormatError(ValueError):
     """Raised when a Secure QR payload violates the expected UIDAI binary layout."""
 
 
-def _is_debug_qr_enabled(explicit: bool | None = None) -> bool:
-    if explicit is not None:
-        return explicit
-    return os.getenv("DEBUG_QR", "").strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _debug_log_qr(
-    qr_fields: Mapping[str, str | None], match_result: QRMatchResult
-) -> None:
-    """Testing-only QR debug printer controlled by DEBUG_QR; remove safely later.
-
-    Never prints photo bytes or signature bytes.
-    """
-    print("=== DEBUG_QR ===")
-    print(f"format: {match_result.qr_format}")
-    for key in ("name", "dob", "gender", "reference_id", "last4"):
-        print(f"  {key}: {qr_fields.get(key)!r}")
-    print(f"overall: {match_result.overall}")
-    print("field_matches:")
-    for field_name, fm in match_result.fields.items():
-        score_str = f"{fm.score:.2f}" if fm.score is not None else "n/a"
-        print(
-            f"  {field_name:6s} | ocr={fm.ocr!r} | qr={fm.qr!r} "
-            f"| status={fm.status} | score={score_str}"
-        )
-    print("================")
+def _bounded_decode(compressed):
+    stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    data = stream.decompress(compressed, 1024 * 1024)
+    if not stream.eof:
+        raise zlib.error("Invalid or oversized QR data")
+    return data
 
 
 def _decode_with_zxing(image: np.ndarray) -> str | None:
@@ -136,7 +113,7 @@ def _decode_with_opencv(image: np.ndarray, detector: cv2.QRCodeDetector) -> str 
         data, _pts, _straight = detector.detectAndDecode(image)
         if data:
             return data.strip()
-    except cv2.error:
+    except (cv2.error, UnicodeDecodeError):
         return None
     return None
 
@@ -151,9 +128,7 @@ def _decode_any(image: np.ndarray, detector: cv2.QRCodeDetector) -> str | None:
 
 
 def _add_quiet_zone(image: np.ndarray, pad: int = 24) -> np.ndarray:
-    return cv2.copyMakeBorder(
-        image, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255
-    )
+    return cv2.copyMakeBorder(image, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
 
 
 def _crop_qr_candidates(gray: np.ndarray) -> list[np.ndarray]:
@@ -169,7 +144,11 @@ def _crop_qr_candidates(gray: np.ndarray) -> list[np.ndarray]:
     # Run contour search on a downscaled copy for speed.
     scale = min(1.0, 800.0 / float(max(h, w)))
     small = (
-        cv2.resize(gray, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        cv2.resize(
+            gray,
+            (max(1, int(w * scale)), max(1, int(h * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
         if scale < 1.0
         else gray
     )
@@ -197,7 +176,10 @@ def _crop_qr_candidates(gray: np.ndarray) -> list[np.ndarray]:
             margin = max(12, int(min(bw, bh) * 0.12))
             crops.insert(
                 0,
-                gray[max(0, y - margin) : min(h, y + bh + margin), max(0, x - margin) : min(w, x + bw + margin)],
+                gray[
+                    max(0, y - margin) : min(h, y + bh + margin),
+                    max(0, x - margin) : min(w, x + bw + margin),
+                ],
             )
             found += 1
     return crops
@@ -251,6 +233,20 @@ def detect_and_decode_qr(image: np.ndarray) -> str | None:
         if decoded:
             return decoded
 
+    # Rectify detected corners before retrying dense, skewed codes.
+    try:
+        found, corners = detector.detect(gray)
+        if found and corners is not None:
+            square = np.float32([[0,0], [599,0], [599,599], [0,599]])
+            matrix = cv2.getPerspectiveTransform(corners.reshape(4,2).astype(np.float32), square)
+            for interpolation in (cv2.INTER_CUBIC, cv2.INTER_NEAREST):
+                crop = cv2.warpPerspective(gray, matrix, (600,600), flags=interpolation)
+                decoded = _decode_with_zxing(_add_quiet_zone(crop, 40))
+                if decoded:
+                    return decoded
+    except cv2.error:
+        pass
+
     # 2. Cropped candidate regions first (dense back-side QRs decode much better when cropped).
     sharp_kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]], dtype=np.float32)
     clahe_op = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
@@ -266,11 +262,15 @@ def detect_and_decode_qr(image: np.ndarray) -> str | None:
         crop_variants = [
             crop_clahe,
             cv2.filter2D(padded, -1, sharp_kernel),
-            cv2.adaptiveThreshold(padded, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 5),
+            cv2.adaptiveThreshold(
+                padded, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 5
+            ),
             cv2.threshold(crop_clahe, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1],
         ]
         if max(padded.shape[:2]) < 700:
-            crop_up = cv2.resize(padded, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+            crop_up = cv2.resize(
+                padded, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC
+            )
             crop_variants.insert(0, crop_up)
             crop_variants.insert(1, cv2.filter2D(crop_up, -1, sharp_kernel))
         for variant in crop_variants:
@@ -329,10 +329,12 @@ def _decimal_qr_to_bytes(cleaned: str) -> bytes:
     return big_int.to_bytes(byte_len, byteorder="big")
 
 
-def parse_secure_qr(payload: str, *, today: date | None = None) -> dict[str, str | None]:
+def parse_secure_qr(
+    payload: str, *, today: date | None = None
+) -> dict[str, str | None]:
     """Decode and parse a UIDAI Aadhaar Secure QR decimal-integer payload.
 
-    Extracts only matching fields (name, dob, gender, reference_id, last4) and ignores
+    Extracts only matching fields (name, dob, gender, reference_id, last4, postal PIN) and ignores
     embedded photo bytes and trailing signature bytes.
     """
     cleaned = payload.strip()
@@ -342,9 +344,11 @@ def parse_secure_qr(payload: str, *, today: date | None = None) -> dict[str, str
     compressed = _decimal_qr_to_bytes(cleaned)
 
     try:
-        decompressed = zlib.decompress(compressed, 16 + zlib.MAX_WBITS)
+        decompressed = _bounded_decode(compressed)
     except zlib.error as exc:
-        raise SecureQRFormatError(f"Failed to gzip-decompress Secure QR payload: {exc}") from exc
+        raise SecureQRFormatError(
+            f"Failed to gzip-decompress Secure QR payload: {exc}"
+        ) from exc
 
     if len(decompressed) <= _SIGNATURE_LEN:
         raise SecureQRFormatError(
@@ -390,9 +394,7 @@ def parse_secure_qr(payload: str, *, today: date | None = None) -> dict[str, str
     raw_gender = decoded_map.get("gender", "")
     norm_gender = normalize_gender(raw_gender) if raw_gender else None
     if raw_gender and norm_gender is None:
-        raise SecureQRFormatError(
-            f"Unexpected Secure QR gender value {raw_gender!r}."
-        )
+        raise SecureQRFormatError(f"Unexpected Secure QR gender value {raw_gender!r}.")
 
     raw_dob = decoded_map.get("dob", "")
     if raw_dob:
@@ -410,6 +412,7 @@ def parse_secure_qr(payload: str, *, today: date | None = None) -> dict[str, str
         "gender": norm_gender,
         "reference_id": reference_id,
         "last4": reference_id[:4],
+        "pincode": decoded_map.get("pincode") or None,
     }
 
 
@@ -419,10 +422,11 @@ def _try_decode_image_bytes(blob: bytes) -> np.ndarray | None:
         return None
     try:
         from io import BytesIO
-        from PIL import Image, ImageFile
+        from PIL import Image
 
-        ImageFile.LOAD_TRUNCATED_IMAGES = True
         with Image.open(BytesIO(blob)) as pil_img:
+            if max(pil_img.size) > 2048:
+                return None
             rgb = pil_img.convert("RGB")
             return cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2BGR)
     except Exception:
@@ -450,7 +454,7 @@ def extract_secure_qr_photo(payload: str) -> np.ndarray | None:
 
     try:
         compressed = _decimal_qr_to_bytes(cleaned)
-        decompressed = zlib.decompress(compressed, 16 + zlib.MAX_WBITS)
+        decompressed = _bounded_decode(compressed)
     except (SecureQRFormatError, zlib.error):
         return None
 
@@ -464,7 +468,9 @@ def extract_secure_qr_photo(payload: str) -> np.ndarray | None:
 
     first_token = body[:first_delim].decode("ISO-8859-1", errors="ignore")
     is_versioned = bool(_VERSION_RE.match(first_token))
-    schema_fields = ("version",) + _BASE_SECURE_FIELDS if is_versioned else _BASE_SECURE_FIELDS
+    schema_fields = (
+        ("version",) + _BASE_SECURE_FIELDS if is_versioned else _BASE_SECURE_FIELDS
+    )
 
     # Walk past the required text fields strictly (never split the whole buffer on 0xFF).
     start = 0
@@ -507,18 +513,24 @@ def extract_secure_qr_photo(payload: str) -> np.ndarray | None:
     return None
 
 
-def parse_legacy_xml_qr(payload: str) -> dict[str, str | None]:
+def _xml_attributes(payload: str) -> dict[str, str]:
     """Parse legacy UIDAI XML QR (<PrintLetterBarcodeData ... />)."""
     cleaned = payload.strip()
     upper = cleaned.upper()
     if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
-        raise SecureQRFormatError("Rejected unsafe XML QR containing DTD/ENTITY declaration.")
+        raise SecureQRFormatError(
+            "Rejected unsafe XML QR containing DTD/ENTITY declaration."
+        )
     try:
         root = ET.fromstring(cleaned)
     except ET.ParseError as exc:
         raise SecureQRFormatError(f"Malformed legacy XML QR: {exc}") from exc
 
-    attrs = {k.lower(): v.strip() for k, v in root.attrib.items()}
+    return {k.lower(): v.strip() for k, v in root.attrib.items()}
+
+
+def parse_legacy_xml_qr(payload: str) -> dict[str, str | None]:
+    attrs = _xml_attributes(payload)
     uid_raw = attrs.get("uid", "")
     uid_digits = re.sub(r"\D", "", uid_raw)
     last4 = uid_digits[-4:] if len(uid_digits) >= 4 else None
@@ -531,6 +543,7 @@ def parse_legacy_xml_qr(payload: str) -> dict[str, str | None]:
         "gender": gender_val,
         "reference_id": None,
         "last4": last4,
+        "pincode": attrs.get("pc") or attrs.get("pincode") or None,
     }
 
 
@@ -543,23 +556,27 @@ def parse_aadhaar_qr_payload(
         return "XML_QR", parse_legacy_xml_qr(stripped)
     if stripped.isdigit():
         return "SECURE_QR", parse_secure_qr(stripped, today=today)
-    raise SecureQRFormatError("QR payload is neither numeric Secure QR nor legacy XML QR.")
+    raise SecureQRFormatError(
+        "QR payload is neither numeric Secure QR nor legacy XML QR."
+    )
 
 
 def _match_name(ocr_name: str | None, qr_name: str | None) -> QRFieldMatch:
     if not qr_name:
         return QRFieldMatch(ocr=ocr_name, qr=None, status="MISSING", score=None)
     if not ocr_name:
-        return QRFieldMatch(ocr=None, qr=qr_name, status="MISMATCH", score=0.0)
+        return QRFieldMatch(ocr=None, qr=qr_name, status="MISSING", score=None)
 
     ocr_norm = normalize_name(ocr_name)
     qr_norm = normalize_name(qr_name)
+    if not ocr_norm or not qr_norm:
+        return QRFieldMatch(ocr=ocr_name, qr=qr_name, status="INVALID", score=None)
     if ocr_norm == qr_norm:
         return QRFieldMatch(ocr=ocr_name, qr=qr_name, status="MATCH", score=100.0)
 
     score = float(fuzz.ratio(ocr_norm, qr_norm))
     rounded = round(score, 2)
-    status = "FUZZY_MATCH" if score >= _FUZZY_NAME_THRESHOLD else "MISMATCH"
+    status = "MISMATCH"
     return QRFieldMatch(ocr=ocr_name, qr=qr_name, status=status, score=rounded)
 
 
@@ -574,7 +591,7 @@ def _match_dob(
     if not qr_dob:
         return QRFieldMatch(ocr=ocr_display, qr=None, status="MISSING", score=None)
     if not ocr_display:
-        return QRFieldMatch(ocr=None, qr=qr_dob, status="MISMATCH", score=0.0)
+        return QRFieldMatch(ocr=None, qr=qr_dob, status="MISSING", score=None)
 
     ocr_date, ocr_year, _oc, ocr_ok = parse_dob(
         ocr_display, allow_ymd=True, allow_year_only=True, today=today
@@ -583,7 +600,7 @@ def _match_dob(
         qr_dob, allow_ymd=True, allow_year_only=True, today=today
     )
     if not (ocr_ok and qr_ok):
-        return QRFieldMatch(ocr=ocr_display, qr=qr_dob, status="MISMATCH", score=0.0)
+        return QRFieldMatch(ocr=ocr_display, qr=qr_dob, status="INVALID", score=None)
 
     if ocr_date is not None and qr_date is not None:
         matched = ocr_date == qr_date
@@ -610,10 +627,12 @@ def _match_gender(ocr_gender: str | None, qr_gender: str | None) -> QRFieldMatch
     if not qr_gender:
         return QRFieldMatch(ocr=ocr_gender, qr=None, status="MISSING", score=None)
     if not ocr_gender:
-        return QRFieldMatch(ocr=None, qr=qr_gender, status="MISMATCH", score=0.0)
+        return QRFieldMatch(ocr=None, qr=qr_gender, status="MISSING", score=None)
     norm_ocr = normalize_gender(ocr_gender)
     norm_qr = normalize_gender(qr_gender)
-    matched = norm_ocr is not None and norm_ocr == norm_qr
+    if not norm_ocr or not norm_qr:
+        return QRFieldMatch(ocr=ocr_gender, qr=qr_gender, status="INVALID", score=None)
+    matched = norm_ocr == norm_qr
     return QRFieldMatch(
         ocr=norm_ocr or ocr_gender,
         qr=norm_qr or qr_gender,
@@ -628,7 +647,9 @@ def _match_last4(ocr_uid: str | None, qr_last4: str | None) -> QRFieldMatch:
     if not qr_last4:
         return QRFieldMatch(ocr=ocr_last4, qr=None, status="MISSING", score=None)
     if not ocr_last4:
-        return QRFieldMatch(ocr=None, qr=qr_last4, status="MISMATCH", score=0.0)
+        return QRFieldMatch(ocr=None, qr=qr_last4, status="MISSING", score=None)
+    if not re.fullmatch(r"[0-9]{4}", qr_last4):
+        return QRFieldMatch(ocr=ocr_last4, qr=None, status="INVALID", score=None)
     matched = ocr_last4 == qr_last4
     return QRFieldMatch(
         ocr=ocr_last4,
@@ -643,6 +664,7 @@ def match_qr_against_ocr(
     ocr_fields: Mapping[str, ExtractedField],
     *,
     qr_format: str,
+    xml_payload: str | None = None,
     today: date | None = None,
     debug_qr: bool | None = None,
 ) -> QRMatchResult:
@@ -656,7 +678,9 @@ def match_qr_against_ocr(
     ocr_name = str(name_field.value) if name_field and name_field.value else None
     ocr_dob = str(dob_field.value) if dob_field and dob_field.value else None
     ocr_yob = str(yob_field.value) if yob_field and yob_field.value else None
-    ocr_gender = str(gender_field.value) if gender_field and gender_field.value else None
+    ocr_gender = (
+        str(gender_field.value) if gender_field and gender_field.value else None
+    )
     ocr_uid = str(uid_field.value) if uid_field and uid_field.value else None
 
     matches: dict[str, QRFieldMatch] = {
@@ -666,9 +690,34 @@ def match_qr_against_ocr(
         "last4": _match_last4(ocr_uid, qr_fields.get("last4")),
     }
 
+    # Legacy XML may carry the complete number. Only the endings leave this function.
+    if qr_format == "XML_QR" and xml_payload and ocr_uid:
+        printed = re.sub(r"\s", "", ocr_uid)
+        encoded = re.sub(r"\s", "", _xml_attributes(xml_payload).get("uid", ""))
+        if all(re.fullmatch(r"[0-9]{12}", n) for n in (printed, encoded)):
+            matches["last4"].full_uid_compared = True
+            matches["last4"].status = "MATCH" if printed == encoded else "MISMATCH"
+            matches["last4"].score = 100.0 if printed == encoded else 0.0
+
+    # Require an unambiguous six-digit PIN from the extracted address.
+    address = ocr_fields.get("address")
+    pin = qr_fields.get("pincode") or ""
+    if address and address.value and re.fullmatch(r"[1-9][0-9]{5}", pin):
+        codes = set(re.findall(r"(?<![0-9])[1-9][0-9]{5}(?![0-9])", str(address.value)))
+        if len(codes) == 1:
+            code = codes.pop()
+            matches["pincode"] = QRFieldMatch(
+                ocr=code, qr=pin, status="MATCH" if code == pin else "MISMATCH"
+            )
+
     bbox_lookup = {
+        "pincode": address.bbox if address else None,
         "name": name_field.bbox if name_field else None,
-        "dob": (dob_field.bbox if dob_field and dob_field.bbox else (yob_field.bbox if yob_field else None)),
+        "dob": (
+            dob_field.bbox
+            if dob_field and dob_field.bbox
+            else (yob_field.bbox if yob_field else None)
+        ),
         "gender": gender_field.bbox if gender_field else None,
         "last4": uid_field.bbox if uid_field else None,
     }
@@ -686,15 +735,15 @@ def match_qr_against_ocr(
                 )
             )
 
-    has_compared = any(
-        fm.status in {"MATCH", "FUZZY_MATCH", "MISMATCH"} for fm in matches.values()
-    )
+    has_compared = any(fm.status in {"MATCH", "MISMATCH"} for fm in matches.values())
     if mismatched:
         overall = "MISMATCH"
         reason = None
-    elif has_compared:
+    elif all(m.status == "MATCH" for m in matches.values()):
         overall = "ALL_MATCH"
         reason = None
+    elif has_compared:
+        overall, reason = "PARTIAL", "INCOMPLETE_FIELDS"
     else:
         overall = "QR_UNAVAILABLE"
         reason = "QR_FIELDS_EMPTY"
@@ -709,8 +758,6 @@ def match_qr_against_ocr(
         overall=overall,
         mismatched_fields=mismatched,
     )
-    if _is_debug_qr_enabled(debug_qr):
-        _debug_log_qr(qr_fields, result)
     return result
 
 
@@ -734,7 +781,7 @@ def verify_aadhaar_qr(
     try:
         qr_format, qr_fields = parse_aadhaar_qr_payload(raw_payload, today=today)
     except SecureQRFormatError as exc:
-        logger.warning("Aadhaar QR decode/parse failed: %s", exc)
+        logger.warning("Aadhaar QR decode failed.")
         return QRMatchResult(
             qr_decoded=False,
             signature_verified=None,
@@ -746,6 +793,7 @@ def verify_aadhaar_qr(
         qr_fields,
         ocr_fields,
         qr_format=qr_format,
+        xml_payload=raw_payload if qr_format == "XML_QR" else None,
         today=today,
         debug_qr=debug_qr,
     )

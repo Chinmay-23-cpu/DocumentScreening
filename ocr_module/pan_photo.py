@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from . import face_compare
-from .photo_match import _detect_portrait_contour, _expand_bbox, _get_face_cascade
+from .portrait_detect import detect_portrait_contour, expand_bbox, get_face_cascade
 from .schemas import BBox
 
 logger = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ def _boxes_overlap(a: BBox | None, b: BBox | None) -> bool:
 def detect_pan_card_photo(image_bgr: np.ndarray) -> tuple[np.ndarray | None, BBox | None]:
     """Detect the primary portrait photo in the top-left region of a PAN card.
 
-    Uses the shared OpenCV Haar cascade from photo_match, filters to the left
+    Uses the shared OpenCV Haar cascade from portrait_detect, filters to the left
     half (ignoring holograms/ghost portraits on the right), and selects the
     largest valid face. Falls back to the left-half portrait contour heuristic
     for synthetic/no-face placeholder cards.
@@ -35,7 +35,7 @@ def detect_pan_card_photo(image_bgr: np.ndarray) -> tuple[np.ndarray | None, BBo
         return None, None
 
     h, w = image_bgr.shape[:2]
-    cascade = _get_face_cascade()
+    cascade = get_face_cascade()
     if cascade is not None:
         gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY) if image_bgr.ndim == 3 else image_bgr
         gray_eq = cv2.equalizeHist(gray)
@@ -60,12 +60,12 @@ def detect_pan_card_photo(image_bgr: np.ndarray) -> tuple[np.ndarray | None, BBo
                 best = max(strong, key=lambda f: int(f[2]) * int(f[3]))
                 x, y, fw, fh = (int(v) for v in best)
                 raw_box: BBox = (max(0, x), max(0, y), min(w, x + fw), min(h, y + fh))
-                bbox = _expand_bbox(raw_box, (h, w))
+                bbox = expand_bbox(raw_box, (h, w))
                 crop = image_bgr[bbox[1] : bbox[3], bbox[0] : bbox[2]].copy()
                 if crop.size > 0:
                     return crop, bbox
 
-    contour_box = _detect_portrait_contour(image_bgr)
+    contour_box = detect_portrait_contour(image_bgr)
     if contour_box is not None:
         crop = image_bgr[
             contour_box[1] : contour_box[3], contour_box[0] : contour_box[2]
@@ -230,15 +230,23 @@ def analyze_pan_media(
 
     if not qr_photo_available:
         face_match_reason = "QR_PHOTO_MISSING"
-    elif card_crop is None or card_crop.size == 0:
-        face_match_reason = "CARD_PHOTO_NOT_FOUND"
-        warnings.append("CARD_PHOTO_NOT_FOUND")
     else:
         try:
-            raw_fc = face_compare.compare_faces(
-                card_crop, qr_crop, debug_qr=debug_qr
-            )
-            # Embed unchanged face_compare output plus QR photo size for visibility.
+            source = card_crop if (card_crop is not None and card_crop.size > 0) else card_image
+            raw_fc = face_compare.compare_faces(source, qr_crop, debug_qr=debug_qr)
+            if (
+                raw_fc.get("status") == "PHOTO_NOT_FOUND"
+                and "CARD_FACE_NOT_FOUND" in (raw_fc.get("quality_flags") or [])
+                and source is not card_image
+            ):
+                # Retry SCRFD directly on the full card when the Haar crop missed the face.
+                fallback_fc = face_compare.compare_faces(
+                    card_image, qr_crop, debug_qr=debug_qr
+                )
+                if fallback_fc.get("combined") is not None:
+                    raw_fc = fallback_fc
+                    if card_photo_bbox is None and raw_fc.get("card_bbox"):
+                        card_photo_bbox = tuple(int(v) for v in raw_fc["card_bbox"])
             face_match = dict(raw_fc)
             face_match["qr_photo_size"] = effective_qr_size
         except Exception as exc:

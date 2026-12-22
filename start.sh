@@ -82,15 +82,15 @@ fi
   exit 1
 }
 
-if [ "$FORCE_BUILD" -eq 1 ] || [ ! -f "dist/index.html" ]; then
+if [ "$FORCE_BUILD" -eq 1 ] || .venv/bin/python -m screening.readiness --stale; then
   npm run build
 fi
 
 .venv/bin/python -m screening.manage migrate
 .venv/bin/python -m screening.manage seed
-.venv/bin/python -m screening.manage credentials
+.venv/bin/python -m screening.readiness
 
-HOST="${HOST:-127.0.0.1}"
+HOST=127.0.0.1
 PORT="${PORT:-8000}"
 
 if .venv/bin/python -c "import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://${HOST}:${PORT}/health', timeout=1)" >/dev/null 2>&1; then

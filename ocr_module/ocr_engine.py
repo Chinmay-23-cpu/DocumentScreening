@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import logging
 import os
 from typing import Any, Protocol
@@ -73,30 +74,16 @@ class PaddleOCRBackend:
             if self.lang == "hi"
             else "en_PP-OCRv5_mobile_rec"
         )
-        try:
-            self._engine = PaddleOCR(
-                text_detection_model_name="PP-OCRv3_mobile_det",
-                text_recognition_model_name=rec_model,
-                use_doc_orientation_classify=False,
-                use_doc_unwarping=False,
-                use_textline_orientation=False,
-                enable_mkldnn=True,
-                text_det_limit_side_len=960,
-            )
-            self._use_predict_api = hasattr(self._engine, "predict")
-        except TypeError:
-            try:
-                self._engine = PaddleOCR(
-                    lang=self.lang,
-                    use_doc_orientation_classify=False,
-                    use_doc_unwarping=False,
-                    use_textline_orientation=False,
-                )
-                self._use_predict_api = hasattr(self._engine, "predict")
-            except TypeError:
-                # PaddleOCR 2.x signature fallback.
-                self._engine = PaddleOCR(use_angle_cls=True, lang=self.lang, show_log=False)
-                self._use_predict_api = False
+        root=Path.home()/".paddlex"/"official_models"
+        detector=root/"PP-OCRv3_mobile_det"
+        recognition=root/rec_model
+        if not all((d/"inference.pdiparams").is_file() for d in [detector,recognition]):
+            raise RuntimeError("Local OCR models unavailable.")
+        self._engine=PaddleOCR(text_detection_model_dir=str(detector), text_recognition_model_dir=str(recognition),
+            text_detection_model_name=detector.name,text_recognition_model_name=rec_model,
+            use_doc_orientation_classify=False,use_doc_unwarping=False,use_textline_orientation=False,
+            enable_mkldnn=True,text_det_limit_side_len=960,cpu_threads=2)
+        self._use_predict_api=True
 
     def read(self, image: np.ndarray) -> list[OCRToken]:
         """Run PaddleOCR and return tokens in the input image coordinate frame."""
@@ -239,7 +226,7 @@ def run_ocr(
         raw_tokens = paddle.read(processed_image)
         return _map_tokens_to_original(raw_tokens, transform), warnings
     except Exception as exc:
-        logger.warning("PaddleOCR unavailable (%s); falling back to EasyOCR.", exc)
+        logger.warning("PaddleOCR unavailable. Trying EasyOCR.")
         warnings.append(f"OCR_FALLBACK: PaddleOCR failed ({type(exc).__name__}); using EasyOCR")
 
     easy = _get_easy_backend(["en", "hi"], gpu=False)
@@ -251,3 +238,26 @@ def run_ocr(
             "No local OCR backend is available. Install paddleocr (with paddlepaddle) "
             "or easyocr with locally cached ['en', 'hi'] models."
         ) from exc
+
+
+def retry_fields(image, first, extractor, required):
+    """Re-extract weak fields from contrast-enhanced print, independent of QR values."""
+    from .preprocess import preprocess_image
+
+    fields, validation, warnings = first
+    def score(result):
+        values, checks, _ = result
+        valid = sum(v is True for v in checks.values())
+        return sum((values[k].conf or 0.5) for k in required if k in values and values[k].value) + .15 * valid
+
+    if all(k in fields and fields[k].value and (fields[k].conf or 0) >= .87 for k in required):
+        return first
+    try:
+        gray, transform = preprocess_image(image, target_min_side=960, deskew_enabled=False, denoise_strength=0)
+        enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8)).apply(gray)
+        tokens, _ = run_ocr(enhanced, transform)
+        second = extractor(tokens, image)
+    except (RuntimeError, cv2.error, ValueError):
+        return first
+    # Keep the associated format/checksum validation from the winning pass.
+    return max((first, second), key=score)

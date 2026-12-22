@@ -79,19 +79,23 @@ def test_parse_legacy_xml_qr_and_reject_dtd() -> None:
         parse_aadhaar_qr_payload('<!DOCTYPE foo><PrintLetterBarcodeData uid="1234"/>')
 
 
-def test_fuzzy_name_and_year_only_match() -> None:
+def test_close_spelling_rejected_but_year_only_matches() -> None:
     qr = {"name": "AARAV MEHTA", "dob": "14-05-1992", "gender": "MALE", "last4": "0127"}
     ocr = {
         "name": ExtractedField(value="Aarav Mehtaa", conf=0.95, bbox=(10, 20, 200, 50)),
         "dob": ExtractedField(value=None, conf=None, bbox=None),
-        "year_of_birth": ExtractedField(value="1992", conf=0.94, bbox=(10, 60, 120, 85)),
+        "year_of_birth": ExtractedField(
+            value="1992", conf=0.94, bbox=(10, 60, 120, 85)
+        ),
         "gender": ExtractedField(value="MALE", conf=0.94, bbox=(10, 95, 110, 120)),
-        "aadhaar_number": ExtractedField(value="XXXX XXXX 0127", conf=0.97, bbox=(10, 150, 240, 180)),
+        "aadhaar_number": ExtractedField(
+            value="XXXX XXXX 0127", conf=0.97, bbox=(10, 150, 240, 180)
+        ),
     }
     res = match_qr_against_ocr(qr, ocr, qr_format="SECURE_QR", today=TODAY)
-    assert res.overall == "ALL_MATCH"
+    assert res.overall == "MISMATCH"
     assert res.signature_verified is None
-    assert res.fields["name"].status == "FUZZY_MATCH"
+    assert res.fields["name"].status == "MISMATCH"
     assert res.fields["name"].score is not None and res.fields["name"].score >= 90.0
     assert res.fields["dob"].status == "MATCH"
 
@@ -99,10 +103,14 @@ def test_fuzzy_name_and_year_only_match() -> None:
 def test_altered_name_and_dob_reports_mismatch_with_bbox() -> None:
     qr = {"name": "AARAV MEHTA", "dob": "14-05-1992", "gender": "MALE", "last4": "0127"}
     ocr = {
-        "name": ExtractedField(value="ROHAN VERMA", conf=0.95, bbox=(230, 185, 420, 212)),
+        "name": ExtractedField(
+            value="ROHAN VERMA", conf=0.95, bbox=(230, 185, 420, 212)
+        ),
         "dob": ExtractedField(value="29/11/1988", conf=0.95, bbox=(230, 235, 415, 260)),
         "gender": ExtractedField(value="MALE", conf=0.94, bbox=(230, 285, 310, 310)),
-        "aadhaar_number": ExtractedField(value="2345 6789 0127", conf=0.98, bbox=(230, 420, 510, 455)),
+        "aadhaar_number": ExtractedField(
+            value="2345 6789 0127", conf=0.98, bbox=(230, 420, 510, 455)
+        ),
     }
     res = match_qr_against_ocr(qr, ocr, qr_format="SECURE_QR", today=TODAY)
     assert res.overall == "MISMATCH"
@@ -113,7 +121,7 @@ def test_altered_name_and_dob_reports_mismatch_with_bbox() -> None:
     assert mismatched_names["dob"].bbox == (230, 235, 415, 260)
 
 
-def test_debug_qr_flag_prints_text_only(
+def test_debug_flag_cannot_print_identity_fields(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     qr = {
@@ -127,7 +135,9 @@ def test_debug_qr_flag_prints_text_only(
         "name": ExtractedField(value="AARAV MEHTA", conf=0.95, bbox=(1, 2, 3, 4)),
         "dob": ExtractedField(value="14/05/1992", conf=0.95, bbox=(1, 2, 3, 4)),
         "gender": ExtractedField(value="MALE", conf=0.95, bbox=(1, 2, 3, 4)),
-        "aadhaar_number": ExtractedField(value="2345 6789 0127", conf=0.95, bbox=(1, 2, 3, 4)),
+        "aadhaar_number": ExtractedField(
+            value="2345 6789 0127", conf=0.95, bbox=(1, 2, 3, 4)
+        ),
     }
 
     monkeypatch.delenv("DEBUG_QR", raising=False)
@@ -137,10 +147,16 @@ def test_debug_qr_flag_prints_text_only(
     monkeypatch.setenv("DEBUG_QR", "1")
     match_qr_against_ocr(qr, ocr, qr_format="SECURE_QR", today=TODAY)
     out = capsys.readouterr().out
-    assert "DEBUG_QR" in out
-    assert "012720240101123045123" in out
-    assert "AARAV MEHTA" in out
-    assert "signature" not in out.lower()
+    assert not out
+
+
+def test_one_match_is_partial():
+    result = match_qr_against_ocr(
+        {"name": "TEST USER"},
+        {"name": ExtractedField(value="TEST USER")},
+        qr_format="XML_QR",
+    )
+    assert result.overall == "PARTIAL"
 
 
 def test_qr_not_found_and_empty_fields() -> None:
@@ -181,24 +197,26 @@ def _build_secure_qr_with_jp2(
     fields: list[str] = []
     if version is not None:
         fields.append(version)
-    fields.extend([
-        email_mobile_status,
-        "012720240101123045123",
-        "AARAV MEHTA",
-        "14-05-1992",
-        "M",
-        "S/O Guardian",
-        "District",
-        "Landmark",
-        "12A",
-        "Location",
-        "560038",
-        "PO",
-        "Karnataka",
-        "Street",
-        "Subdist",
-        "Bengaluru",
-    ])
+    fields.extend(
+        [
+            email_mobile_status,
+            "012720240101123045123",
+            "AARAV MEHTA",
+            "14-05-1992",
+            "M",
+            "S/O Guardian",
+            "District",
+            "Landmark",
+            "12A",
+            "Location",
+            "560038",
+            "PO",
+            "Karnataka",
+            "Street",
+            "Subdist",
+            "Bengaluru",
+        ]
+    )
     if version is not None:
         fields.append("4321")
 
@@ -211,7 +229,12 @@ def _build_secure_qr_with_jp2(
 
     import sys
 
-    raw = b"".join(f.encode("ISO-8859-1") + b"\xff" for f in fields) + jp2_bytes + tail + (b"\xaa" * 256)
+    raw = (
+        b"".join(f.encode("ISO-8859-1") + b"\xff" for f in fields)
+        + jp2_bytes
+        + tail
+        + (b"\xaa" * 256)
+    )
     comp = zlib.compressobj(level=6, method=zlib.DEFLATED, wbits=16 + zlib.MAX_WBITS)
     gz = comp.compress(raw) + comp.flush()
     old_limit = sys.get_int_max_str_digits()
@@ -222,11 +245,11 @@ def _build_secure_qr_with_jp2(
         sys.set_int_max_str_digits(old_limit)
 
 
-def test_extract_secure_qr_photo_and_compare_similarity() -> None:
+def test_extract_secure_qr_photo_and_portrait_detect() -> None:
     import cv2
     import numpy as np
 
-    from ocr_module.photo_match import compare_photos
+    from ocr_module.portrait_detect import detect_portrait_contour
     from ocr_module.qr_aadhaar import extract_secure_qr_photo
 
     # Build a distinct synthetic geometric portrait (left side of card).
@@ -239,32 +262,80 @@ def test_extract_secure_qr_photo_and_compare_similarity() -> None:
     card[150:330, 40:180] = portrait
 
     # Standard layout with both email+mobile 64-byte trailing hashes.
-    payload_std = _build_secure_qr_with_jp2(portrait, version=None, email_mobile_status="3")
+    payload_std = _build_secure_qr_with_jp2(
+        portrait, version=None, email_mobile_status="3"
+    )
     decoded_std = extract_secure_qr_photo(payload_std)
     assert decoded_std is not None
     assert decoded_std.shape[:2] == portrait.shape[:2]
 
     # Versioned V2 layout with trailing last_4_mobile field.
-    payload_v2 = _build_secure_qr_with_jp2(portrait, version="V2", email_mobile_status="0")
+    payload_v2 = _build_secure_qr_with_jp2(
+        portrait, version="V2", email_mobile_status="0"
+    )
     decoded_v2 = extract_secure_qr_photo(payload_v2)
     assert decoded_v2 is not None
     assert decoded_v2.shape[:2] == portrait.shape[:2]
 
-    same = compare_photos(card, decoded_v2)
-    assert same["status"] == "MATCH"
-    assert same["score"] is not None and same["score"] >= 80.0
-    assert same["card_photo"].startswith("data:image/jpeg;base64,")
-    assert same["qr_photo"].startswith("data:image/jpeg;base64,")
+    bbox = detect_portrait_contour(card)
+    assert bbox is not None
+    x1, y1, x2, y2 = bbox
+    assert x1 < 60 and y1 < 170 and x2 > 160 and y2 > 310
 
-    # Different synthetic portrait should score lower.
-    other = np.full((180, 140, 3), (40, 42, 48), dtype=np.uint8)
-    cv2.rectangle(other, (20, 20), (120, 140), (235, 210, 180), -1)
-    cv2.line(other, (20, 20), (120, 140), (30, 15, 10), 8)
-    diff = compare_photos(card, other)
-    assert diff["score"] is not None and diff["score"] < same["score"]
+    # Blank card should yield no portrait contour.
+    assert detect_portrait_contour(np.full((620, 1000, 3), 248, dtype=np.uint8)) is None
 
-    # Missing QR photo (e.g., XML QR).
-    no_qr = compare_photos(card, None)
-    assert no_qr["status"] == "UNAVAILABLE"
-    assert no_qr["reason"] == "NO_QR_PHOTO"
-    assert no_qr["qr_photo"] is None
+
+def test_dob_invalid_and_normalized_spelling_do_not_reject():
+    fields = {
+        "name": ExtractedField(value="Aarav   Mehta", conf=0.98, bbox=None),
+        "dob": ExtractedField(value="31/02/1992", conf=0.98, bbox=None),
+    }
+    result = match_qr_against_ocr(
+        {"name": "AARAV MEHTA", "dob": "14-05-1992"},
+        fields,
+        qr_format="XML_QR",
+        today=TODAY,
+    )
+    assert result.fields["name"].status == "MATCH"
+    assert result.fields["dob"].status == "INVALID"
+    assert not result.mismatched_fields and result.overall == "PARTIAL"
+
+
+def test_live_review_limits_identity_fields_and_separates_storage():
+    from ocr_module.evidence import comparison_values, minimize
+
+    raw = {
+        "ocr": {
+            "name": "AARAV MEHTA",
+            "last4": "0124",
+            "address": "Test address",
+            "aadhaar_number": "234567890124",
+        },
+        "qr": {"name": "Aarav Mehta", "last4": "0124", "reference_id": "123456789012"},
+    }
+    preview = comparison_values(raw)
+    assert preview["name"]["ocr"] == "AARAV MEHTA"
+    assert preview["last4"] == {"ocr": "•••• 0124", "qr": "•••• 0124"}
+    assert "Test address" not in str(preview) and "234567890124" not in str(preview)
+    assert "AARAV" not in str(minimize(raw))
+
+
+def test_legacy_uid_and_postal_comparison_never_expose_full_number():
+    payload = '<PrintLetterBarcodeData uid="234567890127" pc="560038"/>'
+    fmt, qr = parse_aadhaar_qr_payload(payload)
+    fields = {
+        "aadhaar_number": ExtractedField(value="3456 7890 0127", conf=0.96),
+        "address": ExtractedField(value="Example, 560001", conf=0.98),
+    }
+    result = match_qr_against_ocr(qr, fields, qr_format=fmt, xml_payload=payload)
+    assert result.fields["last4"].full_uid_compared
+    assert result.fields["last4"].status == "MISMATCH"
+    assert result.fields["pincode"].status == "MISMATCH"
+    assert "234567890127" not in result.model_dump_json()
+    assert "3456 7890" not in result.model_dump_json()
+    fields["aadhaar_number"].value = "XXXX XXXX 0127"
+    fields["address"].value = "Example, 560038"
+    masked = match_qr_against_ocr(qr, fields, qr_format=fmt, xml_payload=payload)
+    assert not masked.fields["last4"].full_uid_compared
+    assert masked.fields["last4"].status == masked.fields["pincode"].status == "MATCH"

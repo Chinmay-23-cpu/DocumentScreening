@@ -2,13 +2,32 @@
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
+from fastapi.testclient import TestClient as Client
+
+@pytest.fixture(autouse=True)
+def worker_auth(monkeypatch):
+    monkeypatch.setenv("FORGECATCH_OCR_TOKEN","a"*40)
+    original=api_module.minimize
+    def inspect(raw):
+        inspect.raw=raw
+        return original(raw)
+    monkeypatch.setattr(api_module,"minimize",inspect)
+
+def TestClient(app):
+    return Client(app,headers={"Authorization":"Bearer "+"a"*40})
+
+def extracted(resp):
+    raw=api_module.minimize.raw
+    assert resp.json()==api_module.minimize(raw)
+    assert all(s not in resp.text for s in ("AARAV MEHTA","ABCPS1234K","14/05/1992","data:image","Indiranagar"))
+    return raw
 from PIL import Image, ImageDraw
 
 from ocr_module import api as api_module
@@ -199,8 +218,8 @@ def test_aadhaar_verify_front_and_back_all_match(tmp_path: Path) -> None:
         )
 
     assert resp.status_code == 200
-    body = resp.json()
-    assert set(body.keys()) == {"ocr", "qr", "validation", "match", "photo_match", "warnings"}
+    body = extracted(resp)
+    assert set(body.keys()) >= {"ocr", "qr", "validation", "match", "photo_match", "warnings"}
     assert body["match"]["overall"] == "ALL_MATCH"
     assert body["match"]["qr_format"] == "SECURE_QR"
     assert body["match"]["qr_source"] == "back"
@@ -209,8 +228,7 @@ def test_aadhaar_verify_front_and_back_all_match(tmp_path: Path) -> None:
     assert body["ocr"]["dob"] == "14/05/1992"
     assert body["ocr"]["gender"] == "MALE"
     assert body["ocr"]["last4"] == last4
-    # Back OCR is skipped when front already supplied all 4 identity fields (faster latency).
-    assert body["ocr"]["address"] is None
+    assert body["ocr"]["address"] == "12A Indiranagar Bengaluru, Karnataka 560038"
     assert body["qr"] == {
         "name": "AARAV MEHTA",
         "dob": "14-05-1992",
@@ -235,7 +253,7 @@ def test_aadhaar_verify_front_and_back_mismatch(tmp_path: Path) -> None:
         )
 
     assert resp.status_code == 200
-    body = resp.json()
+    body = extracted(resp)
     assert body["match"]["qr_source"] == "back"
     assert body["match"]["overall"] == "MISMATCH"
     bad = {entry["field"]: entry for entry in body["match"]["mismatched_fields"]}
@@ -260,7 +278,7 @@ def test_aadhaar_verify_swapped_front_and_back_still_works(tmp_path: Path) -> No
         )
 
     assert resp.status_code == 200
-    body = resp.json()
+    body = extracted(resp)
     assert body["match"]["qr_source"] == "front"
     assert body["match"]["overall"] == "ALL_MATCH"
     assert body["ocr"]["name"] == "AARAV MEHTA"
@@ -279,7 +297,7 @@ def test_aadhaar_verify_single_image_all_match(sample_manifest: dict) -> None:
         )
 
     assert resp.status_code == 200
-    body = resp.json()
+    body = extracted(resp)
     assert body["match"]["qr_source"] == "front"
     assert body["match"]["overall"] == "ALL_MATCH"
     assert body["qr"] == {
@@ -307,7 +325,7 @@ def test_aadhaar_verify_rejects_pan_and_extract_accepts_pan(sample_manifest: dic
             "/api/extract", files={"file": (meta["image"], fh, "image/png")}
         )
     assert resp2.status_code == 200
-    body2 = resp2.json()
+    body2 = extracted(resp2)
     assert body2["doc_type"] == "PAN"
     assert "qr_match" not in body2
     assert body2["fields"]["pan_number"]["value"] == "ABCPS1234K"
@@ -322,7 +340,7 @@ def test_aadhaar_verify_falls_back_to_back_qr_when_ocr_missing(
         raise RuntimeError("No local OCR backend is available.")
 
     monkeypatch.setattr(api_module, "run_ocr", _raise_no_ocr)
-    client = TestClient(api_module.create_app())
+    client = TestClient(api_module.create_app(ocr_backend=_backend))
 
     with front_path.open("rb") as ff, back_path.open("rb") as bf:
         resp = client.post(
@@ -334,7 +352,7 @@ def test_aadhaar_verify_falls_back_to_back_qr_when_ocr_missing(
         )
 
     assert resp.status_code == 200
-    body = resp.json()
+    body = extracted(resp)
     assert body["ocr"] is None
     assert body["match"]["qr_source"] == "back"
     assert body["match"]["qr_decoded"] is True
@@ -383,12 +401,21 @@ def test_upload_validation_errors(sample_manifest: dict) -> None:
     )
     assert too_big.status_code == 413
 
-    for bad_name in ("doc.webp", "doc.bmp", "doc.tif", "doc.tiff"):
+    for bad_name in ("doc.tif", "doc.tiff", "doc.svg", "doc.txt"):
         with img_path.open("rb") as ff:
             resp_bad_ext = client.post(
                 "/api/aadhaar/verify", files={"front": (bad_name, ff, "image/png")}
             )
         assert resp_bad_ext.status_code == 400
+
+    for good_fmt, good_name in (("WEBP", "doc.webp"), ("BMP", "doc.bmp")):
+        buf = io.BytesIO()
+        Image.open(img_path).convert("RGB").save(buf, format=good_fmt)
+        resp_ok = client.post(
+            "/api/extract",
+            files={"file": (good_name, buf.getvalue(), f"image/{good_fmt.lower()}")},
+        )
+        assert resp_ok.status_code == 200
 
     spoofed = client.post(
         "/api/aadhaar/verify",
@@ -429,12 +456,8 @@ def test_bridge_enforces_doc_type_image_counts(tmp_path: Path, capsys) -> None:
     assert "only one image" in json.loads(capsys.readouterr().out.strip())["error"].lower()
 
 
-def test_frontend_index_served() -> None:
-    client = TestClient(api_module.create_app())
-    resp = client.get("/")
-    assert resp.status_code == 200
-    assert "text/html" in resp.headers["content-type"]
-    assert "Aadhaar OCR" in resp.text
-    assert "/api/aadhaar/verify" in resp.text
-    assert "/api/extract" in resp.text
-    assert ".png,.jpg,.jpeg" in resp.text
+def test_worker_rejects_unauthenticated_upload_and_has_no_debug_ui():
+    client=Client(api_module.create_app())
+    assert client.get("/").status_code==404
+    assert client.post("/api/extract?debug_qr=true").status_code==401
+    assert client.post("/api/aadhaar/verify").status_code==401

@@ -1,4 +1,5 @@
 from typing import Literal
+from .assessment import Assessment, Check, Status
 from pydantic import BaseModel, ConfigDict, Field
 
 Kind = Literal["Passport", "Visa", "Aadhaar", "Unknown"]
@@ -33,9 +34,12 @@ class Correction(Revision):
     value: str | None = Field(default=None, max_length=80)
 
 
-class Decision(Revision):
-    disposition: Disposition
+class Note(Revision):
     reason: str = Field(min_length=3, max_length=400)
+
+
+class Decision(Note):
+    disposition: Disposition
 
 
 class Sample(Contract):
@@ -57,7 +61,7 @@ class FieldEvidence(Contract):
 class Finding(Contract):
     rule_id: str
     version: str
-    outcome: Literal["pass","fail","uncertain","unavailable","not applicable"]
+    outcome: Literal["pass", "fail", "uncertain", "unavailable", "not applicable"]
     severity: str
     source: str
     explanation: str
@@ -76,7 +80,7 @@ class Score(Contract):
     level: str | None
     status: str
     coverage: int
-    contributions: dict[str,int]
+    contributions: dict[str, int]
     overrides: list[str]
 
 
@@ -112,13 +116,58 @@ class SavedDecision(Decision):
 
 
 class Summary(BaseModel):
+    checked_at: str | None = None
+    masked_reference: str | None = None
+    kind: str | None = None
+    verdict: str | None = None
+    auto_decision: str | None = None
+    attempts: int = 0
+    findings_count: int = 0
+    primary_discard_reason: str | None = None
+    duration_ms: int | None = None
+    rescan_resolved: bool = False
+    basis: str | None = None
     id: str
     version: int
     created_at: str
     status: str
 
 
+class Screening(BaseModel):
+    id: str
+    kind: Literal["pan", "aadhaar"]
+    at: str
+    actor: str
+    version: int
+    retry: str | None = None
+    assessment: Assessment
+
+
+class VerificationJob(BaseModel):
+    case_id: str
+    id: str
+    actor: str
+    version: int
+    kind: Literal["aadhaar", "pan"]
+    retry: str | None
+    at: str
+    state: Literal["running", "completed", "failed", "cancelled", "conflict"]
+    stage: int = Field(ge=1, le=13)
+    outcomes: dict[str, Status] = Field(default_factory=dict)
+    checks: list[Check] = Field(default_factory=list)
+
+
+class SavedNote(BaseModel):
+    actor: str
+    at: str
+    text: str
+
+
 class Case(Summary):
+    clearance_blocked: bool = False
+    screenings: list[Screening] = []
+    jobs: list[VerificationJob] = []
+    notes: list[SavedNote] = []
     documents: list[Document]
     findings: list[Finding]
     score: Score

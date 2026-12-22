@@ -1,0 +1,5 @@
+# Add to the main venv for offline calibration and tests only.
+scikit-image==0.26.0
+scikit-learn==1.10.0
+matplotlib==3.11.2
+reportlab==5.1.3

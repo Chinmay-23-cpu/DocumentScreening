@@ -58,7 +58,8 @@ if errorlevel 1 (
 
 set "NEED_BUILD=0"
 if "%FORCE_BUILD%"=="1" set "NEED_BUILD=1"
-if not exist "dist\index.html" set "NEED_BUILD=1"
+".venv\Scripts\python.exe" -m screening.readiness --stale
+if not errorlevel 1 set "NEED_BUILD=1"
 if "%NEED_BUILD%"=="1" (
   call npm.cmd run build
   if errorlevel 1 exit /b 1
@@ -68,10 +69,10 @@ if "%NEED_BUILD%"=="1" (
 if errorlevel 1 exit /b 1
 ".venv\Scripts\python.exe" -m screening.manage seed
 if errorlevel 1 exit /b 1
-".venv\Scripts\python.exe" -m screening.manage credentials
+".venv\Scripts\python.exe" -m screening.readiness
 if errorlevel 1 exit /b 1
 
-if not defined HOST set "HOST=127.0.0.1"
+set "HOST=127.0.0.1"
 if not defined PORT set "PORT=8000"
 echo Starting ForgeCatch at http://%HOST%:%PORT%
 ".venv\Scripts\python.exe" -m uvicorn screening.api:app --host %HOST% --port %PORT% --no-access-log

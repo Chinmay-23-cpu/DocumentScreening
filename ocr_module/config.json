@@ -1,7 +1,7 @@
 {
   "models": {
     "adaface": {
-      "enabled": true,
+      "enabled": false,
       "weight": 0.6,
       "architecture": "ir_101",
       "onnx_path": "models/adaface_ir101.onnx",

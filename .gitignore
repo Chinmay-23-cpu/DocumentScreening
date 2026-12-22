@@ -11,3 +11,17 @@ playwright-report/
 ocr_module/tests/pan/fixtures/private/
 debug_out/
 
+
+/ssim_dataset/
+/output/ssim/
+
+.venv-ocr/
+*.sqlite*
+*.password
+*.key
+.env.*
+!.env.example
+/output/
+
+/ocr_module/models/
+calibration_out/

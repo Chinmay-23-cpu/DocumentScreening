@@ -202,11 +202,8 @@ def test_degraded_card_face_shape_and_debug_out(
 
     monkeypatch.setenv("DEBUG_QR", "1")
     compare_faces(card, cv2.resize(card, (40, 40)), config=cfg, detector=det, embedders=embs)
-    assert (tmp_path / "debug_out" / "aligned_card.png").is_file()
-    assert (tmp_path / "debug_out" / "degraded_card.png").is_file()
-    assert (tmp_path / "debug_out" / "aligned_qr.png").is_file()
-    assert (tmp_path / "debug_out" / "side_by_side.png").is_file()
-    assert "decoded QR photo" in capsys.readouterr().out
+    assert not (tmp_path / "debug_out").exists()
+    assert not capsys.readouterr().out
 
 
 def test_calibration_roc_eer_and_thresholds() -> None:
@@ -231,3 +228,35 @@ def test_local_insightface_buffalo_l_loads_offline() -> None:
     assert "arcface" in embs
     blank = np.full((200, 200, 3), 240, dtype=np.uint8)
     assert det.detect_and_align(blank, is_qr=False).aligned_112 is None
+
+
+def test_compare_face_pair_modes_and_abstention_reason() -> None:
+    from ocr_module.face_compare import compare_face_pair
+
+    det = _FakeDetector(card_ok=True, qr_ok=True, qr_conf=0.92, qr_px=40)
+    embs = {"arcface": _MeanColorEmbedder("arcface")}
+    cfg = _base_config()
+    a = _make_textured_face((215, 165, 125), (45, 125, 205), 180, 150)
+    b = _make_textured_face((215, 165, 125), (45, 125, 205), 180, 150)
+    diff = _make_textured_face((20, 210, 30), (250, 20, 20), 180, 150)
+
+    c2c_same = compare_face_pair(a, b, mode="card_to_card", config=cfg, detector=det, embedders=embs)
+    assert c2c_same["status"] == "SAME_PERSON_LIKELY"
+    assert c2c_same["abstention_reason"] is None
+
+    c2c_diff = compare_face_pair(a, diff, mode="card_to_card", config=cfg, detector=det, embedders=embs)
+    assert c2c_diff["status"] == "DIFFERENT_PERSON_LIKELY"
+
+    q2q_same = compare_face_pair(
+        cv2.resize(a, (48, 60)),
+        cv2.resize(b, (48, 60)),
+        mode="qr_to_qr",
+        config=cfg,
+        detector=det,
+        embedders=embs,
+    )
+    assert q2q_same["status"] == "SAME_PERSON_LIKELY"
+
+    missing = compare_face_pair(a, None, mode="card_to_card", config=cfg, detector=det, embedders=embs)
+    assert missing["combined"] is None
+    assert missing["abstention_reason"] == "REFERENCE_PHOTO_MISSING"
