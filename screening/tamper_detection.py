@@ -48,7 +48,7 @@ def _boxes_close(box_a, box_b, pad_x, pad_y):
     )
 
 
-def analyze(image, kind, match, evidence, *, preview=True):
+def analyze(image, kind, match, evidence, *, preview=True, advisory=False):
     ref = match.aligned
     match_mode = getattr(match, "mode", "exact_canvas")
     resized = match_mode == "aligned_resized"
@@ -75,6 +75,11 @@ def analyze(image, kind, match, evidence, *, preview=True):
 
     small_a, small_b = resize(a), resize(b)
     sim = similarity_map(small_a, small_b)
+    # Dispersed residuals are not reliable evidence for a specific field.
+    tiles = cv2.resize(mask.astype(np.float32), (6, 4), interpolation=cv2.INTER_AREA)
+    widespread = advisory and np.count_nonzero(tiles > 0.07) >= 12
+    if widespread:
+        contours = ()
     candidates = []
     min_pixels = max(24, w * h * 0.00010) if resized else max(12, w * h * 0.00003)
     min_sim_ceil = 0.72 if resized else 0.86
@@ -101,14 +106,14 @@ def analyze(image, kind, match, evidence, *, preview=True):
         if not sub.size or sub.min() > min_sim_ceil:
             continue
         key = field_at(kind, box, w, h, evidence)
-        candidates.append((box, count, float(sub.mean()), key, part, (x, y, bw, bh)))
+        candidates.append((box, count, float(sub.mean()), key, part, (x, y, bw, bh), float(sub.min())))
 
     # Suppress tiny satellite fragments next to or sharing the key of a main edit box.
     pad_x, pad_y = int(round(w * 0.06)), int(round(h * 0.06))
     major = [c for c in candidates if c[1] >= 250]
     kept = []
     for cand in candidates:
-        box, count, _, key, _, _ = cand
+        box, count, _, key, _, _, _ = cand
         bw_box, bh_box = box[2] - box[0], box[3] - box[1]
         if (
             count < 80
@@ -125,28 +130,42 @@ def analyze(image, kind, match, evidence, *, preview=True):
 
     changes = []
     accepted = np.zeros_like(mask)
-    for box, count, ssim_raw, key, part, (x, y, bw, bh) in kept:
+    for box, count, ssim_raw, key, part, (x, y, bw, bh), ssim_min in kept:
         left, top, right, bottom = box
         region = np.s_[top:bottom, left:right]
         before, after = region_metrics(b, region), region_metrics(a, region)
         action = "Removed" if after["edges"] < before["edges"] * 0.12 else "Changed"
         repeated = (
             False
-            if (action == "Removed" or after["edges"] < before["edges"] * 0.20)
+            if (advisory or action == "Removed" or after["edges"] < before["edges"] * 0.20)
             else repeated_patch(small_a, small_b, [round(v * scale) for v in box])
         )
         ssim_mean = round(ssim_raw, 5)
-        correlated = correlate_region_evidence(
-            key=key,
-            action=action,
-            count=count,
-            ssim_mean=ssim_mean,
-            before=before,
-            after=after,
-            repeated=repeated,
-            evidence=evidence,
-            kind=kind,
-        )
+        if advisory:
+            action = "Visual difference"
+            correlated = {
+                "reason_code": "VISUAL_DIFFERENCE",
+                "severity": "low",
+                "methods": ["Regional SSIM", "Pixel difference"],
+                "edge_delta": after["edges"] - before["edges"],
+                "stroke_delta": round(after["stroke_px"] - before["stroke_px"], 2),
+                "noise_delta": round(after["noise"] - before["noise"], 2),
+                "ocr_qr_conflict": False,
+                "portrait_conflict": False,
+                "explanation": f"Visual difference near {LABELS[key].lower()}. {count:,} pixels exceeded the difference threshold. Mean regional SSIM {ssim_mean:.3f}.",
+            }
+        else:
+            correlated = correlate_region_evidence(
+                key=key,
+                action=action,
+                count=count,
+                ssim_mean=ssim_mean,
+                before=before,
+                after=after,
+                repeated=repeated,
+                evidence=evidence,
+                kind=kind,
+            )
         changes.append(
             dict(
                 repeated_patch=repeated,
@@ -157,6 +176,7 @@ def analyze(image, kind, match, evidence, *, preview=True):
                 box=box,
                 pixels=count,
                 ssim=ssim_mean,
+                ssim_min=round(ssim_min, 5),
                 before=before,
                 after=after,
                 severity=correlated["severity"],
@@ -171,7 +191,7 @@ def analyze(image, kind, match, evidence, *, preview=True):
         )
         accepted[y : y + bh, x : x + bw] |= part
 
-    if len(changes) >= 2:
+    if not advisory and len(changes) >= 2:
         from .discard_reasons import reason_code_for_change
 
         detect_displaced_pairs(changes, a, b, 1.0)
@@ -186,7 +206,7 @@ def analyze(image, kind, match, evidence, *, preview=True):
                 )
 
     # Identify single-box in-place translations (e.g., shifted header, QR, or Aadhaar line).
-    if not resized:
+    if not advisory and not resized:
         for item in changes:
             if item["action"] != "Changed" or item.get("moved_to") or item.get("moved_from"):
                 continue
@@ -231,9 +251,13 @@ def analyze(image, kind, match, evidence, *, preview=True):
         and not changes
         and (ssim_global >= 0.985 or (abs(offset) >= 1 and ssim_global >= 0.96))
     )
-    status = "PASS" if match.exact else "FAIL" if changes else "UNCERTAIN"
+    status = "PASS" if match.exact else "FAIL" if changes and not advisory else "UNCERTAIN"
     if status == "PASS":
         explanation = "Every decoded pixel matches the enrolled original."
+    elif widespread:
+        explanation = "Differences span much of the card. Registration or capture changes can cause this pattern, so individual fields were not labeled."
+    elif advisory and changes:
+        explanation = f"{len(changes)} visual regions to compare with the dataset reference."
     elif status == "FAIL":
         explanation = (
             f"{len(changes)} localized difference{'s' if len(changes) != 1 else ''} "
@@ -244,12 +268,14 @@ def analyze(image, kind, match, evidence, *, preview=True):
         explanation = (
             f"No localized edits detected against the enrolled original (SSIM {ssim_global:.4f}). "
             f"Differences are consistent with uniform recompression, resizing, or a brightness shift ({offset:+d}). "
-            "Manual review is recommended because the file is not byte-identical."
+            "Manual review is required because the decoded pixels differ."
         )
     else:
         explanation = "The image differs, but no coherent edit was isolated."
     result = dict(
         mode="local_original",
+        advisory=advisory,
+        widespread_differences=bool(widespread),
         match_mode=match_mode,
         recompressed_or_shifted=recompressed_or_shifted,
         status=status,
@@ -260,6 +286,10 @@ def analyze(image, kind, match, evidence, *, preview=True):
         height=h,
         brightness_shift=offset,
         ssim=ssim_global,
+        ssim_frame=f"{small_a.shape[1]} × {small_a.shape[0]} px",
+        ssim_window="11 × 11 Gaussian window (σ 1.5)",
+        regional_min_ssim_limit=min_sim_ceil,
+        changed_pixel_floor=round(min_pixels),
         otsu_cutoff=otsu_cutoff,
         otsu_diff_ratio=otsu_diff_ratio,
         changes=changes,

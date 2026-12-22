@@ -17,6 +17,7 @@ class DiscardReason(BaseModel):
         "signature",
         "pairing",
         "portrait",
+        "standards",
         "quality",
         "classification",
         "processing",
@@ -109,6 +110,21 @@ def build_discard_reasons(
                     remediation="Do not accept this document. Confirm authenticity directly with the issuer.",
                 )
             )
+        elif c.id == "standards" and c.status == "FAIL":
+            message = c.explanation
+            if "tampered" not in message.lower():
+                message = f"Document is flagged as tampered because it did not pass the validity criteria. {message}"
+            push(
+                DiscardReason(
+                    code="STANDARDS_INVALID",
+                    category="standards",
+                    severity="high",
+                    side=c.side,
+                    sources=[c.source],
+                    message=message,
+                    remediation="Do not accept this document. It failed the validity criteria and is flagged as tampered; inspect the original manually.",
+                )
+            )
 
     for row in comparison:
         if row.outcome != "MISMATCH":
@@ -171,7 +187,11 @@ def build_discard_reasons(
         face = face_check.measurement or {}
         score = face.get("combined")
         status = face.get("status")
-        if not portrait_covered and status == "DIFFERENT_PERSON_LIKELY" and score is not None:
+        flags = face.get("quality_flags") or []
+        limited = bool(
+            {"ALIGNMENT_FALLBACK", "LOW_CARD_QUALITY", "LOW_QR_QUALITY"}.intersection(flags)
+        )
+        if not portrait_covered and not limited and status == "DIFFERENT_PERSON_LIKELY" and score is not None:
             push(
                 DiscardReason(
                     code="PORTRAIT_MISMATCH",
@@ -181,12 +201,13 @@ def build_discard_reasons(
                     field="portrait",
                     region=face_check.region,
                     sources=["Portrait comparison"],
-                    message=f"Card photograph differs from the embedded QR portrait (cosine {float(score):.3f}).",
-                    remediation="Compare both portraits visually against the cardholder and enrolled original.",
+                    message=f"Card photograph differs from the embedded QR portrait (cosine {float(score):.3f}). Document is flagged as tampered.",
+                    remediation="Do not accept this submission. Compare both portraits visually against the cardholder and original document.",
                 )
             )
         elif (
             not portrait_covered
+            and not limited
             and status == "UNCERTAIN"
             and score is not None
             and float(score) < 0.30

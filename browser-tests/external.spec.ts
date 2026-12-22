@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import type { Case } from "../ui/api";
 
 const sample = (name: string) =>
   path.resolve("ocr_module/tests/data/" + name + ".png");
@@ -117,7 +118,7 @@ test("PAN local OCR, evidence, saved review and redacted report", async ({
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
   await page.reload();
-  await expect(page.getByText(/original image is no longer/)).toBeVisible();
+  await expect(page.locator(".texture").locator("canvas, img")).toBeVisible({timeout: 150000});
   await page.getByText("Review case", { exact: true }).click();
   await page.getByLabel("Review note").fill("Check the document manually.");
   await page.getByText("Save note").click();
@@ -177,10 +178,11 @@ test("Aadhaar job survives refresh with static preview and polling", async ({
     .getByLabel("Back Side", { exact: true })
     .setInputFiles(sample("aadhaar_xml_yob"));
   await page.getByText("Start Verification").click();
+  await expect(page.getByRole("region", { name: "Verification in progress" })).toBeVisible();
   await expect(page.locator(".texture img")).toBeVisible();
-  await expect.poll(() => polls).toBeGreaterThan(0);
+  await expect.poll(() => polls, { timeout: 15000 }).toBeGreaterThan(0);
   await page.reload();
-  await expect(page.getByText(/original image is no longer/)).toBeVisible();
+  await expect(page.locator(".texture").locator("canvas, img")).toBeVisible({timeout: 150000});
   await expect(
     page.getByRole("region", { name: "Verification result" }),
   ).toBeVisible({ timeout: 150000 });
@@ -218,6 +220,25 @@ test("Aadhaar rejects printed and QR mismatches and discards the live values", a
     page.getByRole("heading", { name: "Rejected", exact: true }),
   ).toBeVisible({ timeout: 150000 });
   const table = page.locator(".aadhaar-fields");
+  await expect(table).toBeVisible();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  const canvas = page.locator(".texture canvas");
+  await canvas.scrollIntoViewIfNeeded();
+  const bounds = (await canvas.boundingBox())!;
+  const cid = new URL(page.url()).hash.slice(1);
+  const saved: Case = await (await page.request.get("/api/cases/" + cid)).json();
+  const box = saved.screenings!.at(-1)!.assessment.comparison!.find((row) => row.key === "name")!.region!;
+  const png = readFileSync(path.join(dir, "aadhaar_front.png"));
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  const aspect = width / height;
+  const scale = Math.min(0.95, 0.99 * bounds.width / bounds.height / aspect);
+  const projection = bounds.height / (2 * Math.tan(17 * Math.PI / 180) * (4 - 0.0225 * scale));
+  const x = bounds.x + bounds.width / 2 + ((box[0] + box[2]) / width - 1) * scale * aspect * projection;
+  const y = bounds.y + bounds.height / 2 + ((box[1] + box[3]) / height - 1) * scale * projection;
+  await page.mouse.click(x, y);
+  await expect(table.locator('tr[aria-current="true"]')).toContainText("Name");
   await expect(table.locator(".compare-MISMATCH")).toHaveCount(2);
   await expect(table.locator(".compare-MATCH")).toHaveCount(3);
   await expect(table).toContainText("Postal PIN");
@@ -243,8 +264,9 @@ test("Aadhaar rejects printed and QR mismatches and discards the live values", a
     path: ".local/walkthrough/aadhaar-comparison-mobile.png",
   });
   await page.reload();
-  await expect(table).toContainText("Values were discarded");
-  await expect(table).not.toContainText("AARAV MEHTA");
+  await page.getByRole("button", { name: "Comparison", exact: true }).click();
+  await expect(table).toContainText("Values are visible only during this inspection.");
+  await expect(table).toContainText("AARAV MEHTA");
   await expect(table.locator(".compare-MISMATCH")).toHaveCount(2);
   await page.getByText("Review case", { exact: true }).click();
   await expect(

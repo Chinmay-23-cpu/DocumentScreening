@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 import csv
+from hashlib import sha256
 import os
 from pathlib import Path
 
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1] / "ssim_dataset"
 class Original:
     image: np.ndarray
     thumb: np.ndarray
-    group: int
+    group: tuple[str, str]
     key: str
 
 
@@ -40,40 +41,36 @@ def thumb(image):
     )
 
 
-@lru_cache(maxsize=3)
-def library(profile):
+@lru_cache(maxsize=6)
+def library(profile, *, dataset_only=False):
     # Check decoupled .local/references/ enrollment store first; fall back to ssim_dataset/.
     from .reference_enrollment import load_enrolled_images
 
-    enrolled = load_enrolled_images(profile)
+    enrolled = [] if dataset_only else load_enrolled_images(profile)
     if enrolled:
-        group_ids: dict[str, int] = {}
-        result = []
-        for image, gid, px in enrolled:
-            gnum = group_ids.setdefault(gid, len(group_ids))
-            result.append(Original(image, thumb(image), gnum, px))
-        return tuple(result)
+        return tuple(
+            Original(image, thumb(image), ("enrollment", group), pixels)
+            for image, group, pixels in enrolled
+        )
 
-    # Read only enrollment links. Group numbers never leave this process.
+    # Reference identities never leave this process.
     folder = (ROOT / profile / "reference").resolve()
     manifest = ROOT / "manifest.csv"
     if not manifest.is_file():
         return ()
-    groups, links = {}, {}
+    links = {}
     with manifest.open(encoding="utf-8-sig") as f:
         for row in csv.DictReader(f):
             path = (ROOT / row["reference_path"]).resolve()
             person = row["reference_person"].strip()
-            group = groups.setdefault(person, len(groups))
             if path.parent != folder or not person:
                 continue
-            if links.setdefault(path, group) != group:
+            if links.setdefault(path, person) != person:
                 raise ValueError("Inconsistent reference library")
-    # Use a shared identity index across sides even when CSV ordering differs.
     result = []
     for path in sorted(links):
         image = decode(path.read_bytes())[0]
-        result.append(Original(image, thumb(image), links[path], digest(image)))
+        result.append(Original(image, thumb(image), ("dataset", links[path]), digest(image)))
     return tuple(result)
 
 
@@ -170,24 +167,82 @@ def _match_perspective(image, originals):
     return scored[0]
 
 
-def match(image, profile):
+@lru_cache(maxsize=3)
+def _dataset_links(profile):
+    manifest = ROOT / "manifest.csv"
+    if not manifest.is_file():
+        return {}
+    links = {}
+    with manifest.open(encoding="utf-8-sig") as source:
+        for row in csv.DictReader(source):
+            if row["document"] != profile or row["filename_person"] != row["reference_person"]:
+                continue
+            query = (ROOT / row["image_path"]).resolve()
+            reference = (ROOT / row["reference_path"]).resolve()
+            if not query.is_relative_to(ROOT.resolve()) or reference.parent != (ROOT / profile / "reference").resolve():
+                continue
+            try:
+                fingerprint = sha256(query.read_bytes()).digest()
+                rotation = int(row["reference_rotation_degrees"] or 0)
+            except (OSError, ValueError):
+                continue
+            if rotation % 90 == 0:
+                links.setdefault(fingerprint, set()).add((reference, rotation // 90 % 4))
+    return links
+
+
+def match_judge_image(image, raw, profile):
+    """Compare only an exact original or a dataset image with an explicit reference link."""
+    exact = match(image, profile, dataset_only=True, exact_only=True)
+    if exact or os.getenv("SCREENING_REFERENCE_MODE", "on").lower() == "off":
+        return exact
+    links = _dataset_links(profile).get(sha256(raw).digest(), ())
+    if len(links) != 1:
+        return None
+    path, turns = next(iter(links))
+    ref_image, _ = decode(path.read_bytes())
+    ref_key = digest(ref_image)
+    original = next((item for item in library(profile, dataset_only=True) if item.key == ref_key), None)
+    if original is None:
+        return None
+    aligned = np.ascontiguousarray(np.rot90(ref_image, turns))
+    if aligned.shape != image.shape:
+        return _match_resized(image, original, -turns)
+    agreement, stable = _edge_and_stability(image, aligned)
+    if agreement < 0.45 or stable < 0.72:
+        return _sift_homography_match(image, original, -turns, aspect_check=False)
+    return Match(original, aligned, -turns, False, agreement)
+
+
+def match(image, profile, *, dataset_only=False, exact_only=False):
     if os.getenv("SCREENING_REFERENCE_MODE", "on").lower() == "off":
         return None
     try:
-        originals = library(profile)
+        originals = library(profile, dataset_only=True) if dataset_only else library(profile)
     except (OSError, ValueError, KeyError, csv.Error):
         return None
     if not originals:
         return None
     candidates = []
+    exact_matches = []
     for turns in range(4):
         frame = np.rot90(image, turns)
-        if frame.shape[0] > frame.shape[1]:
-            continue
         sample = thumb(frame)
         for ref in originals:
+            if (frame.shape[0] > frame.shape[1]) != (ref.image.shape[0] > ref.image.shape[1]):
+                continue
             difference = cv2.absdiff(sample, ref.thumb)
-            candidates.append((cv2.mean(difference)[0], turns, ref))
+            error = cv2.mean(difference)[0]
+            if error == 0 and frame.shape == ref.image.shape and np.array_equal(frame, ref.image):
+                exact_matches.append((turns, ref))
+            candidates.append((error, turns, ref))
+    if exact_matches:
+        if len({ref.group for _, ref in exact_matches}) != 1:
+            return None
+        turns, ref = exact_matches[0]
+        return Match(ref, image, turns, True, 1.0)
+    if exact_only:
+        return None
     candidates.sort(key=lambda item: item[0])
     if not candidates or candidates[0][0] > 32:
         return _match_perspective(image, originals)

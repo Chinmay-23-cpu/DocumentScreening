@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from . import pipeline_bridge as pipeline, storage
-from .assessment import decide
+from .assessment import STAGES, Check, decide
 from .case_status import status_for
 from .contracts import Screening, VerificationJob
 from .transport import MAX
@@ -66,12 +66,15 @@ async def inputs(request):
 
 def execute(case, job, user, inputs, retry, slots):
     cid = case["id"]
+    last_stage = 1
 
     def checkpoint():
         if job_row(cid, job)["state"] != "running":
             raise storage.VerificationCancelled()
 
     def progress(stage, checks=None):
+        nonlocal last_stage
+        last_stage = stage
         if checks:
             outcomes = {}
             for item in checks:
@@ -97,7 +100,21 @@ def execute(case, job, user, inputs, retry, slots):
         except storage.VerificationCancelled:
             raise
         except Exception:
-            assessment = decide([], failed=True)
+            explanation = f"Processing stopped during {STAGES[last_stage - 1].lower()}."
+            assessment = decide(
+                [Check(
+                    id="processing",
+                    stage=last_stage,
+                    status="FAIL",
+                    required=True,
+                    source="Pipeline supervisor",
+                    measurement={},
+                    explanation=explanation,
+                    action="Check worker readiness and retry the upload.",
+                )],
+                failed=True,
+            )
+            assessment.explanation = explanation
             layers = []
             values = {}
         checkpoint()
@@ -214,12 +231,12 @@ def routes(actor, revision, slots):
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
-    def take_preview(cid, jid, user):
+    def read_preview(cid, jid, user):
         row = job_row(cid, jid)
         purge()
         with mutex:
             item = (
-                cache.pop((cid, str(jid)), None)
+                cache.get((cid, str(jid)))
                 if row["state"] in ("completed", "failed") and user == row["actor"]
                 else None
             )
@@ -227,11 +244,11 @@ def routes(actor, revision, slots):
 
     @router.get("/{jid}/layers")
     def layers(cid: str, jid: UUID, user=Depends(actor)):
-        return take_preview(cid, jid, user)[0]
+        return read_preview(cid, jid, user)[0]
 
     @router.get("/{jid}/preview")
     def preview(cid: str, jid: UUID, user=Depends(actor)):
-        layers, values = take_preview(cid, jid, user)
+        layers, values = read_preview(cid, jid, user)
         return {"layers": layers, "values": values}
 
     @router.post("/{jid}/cancel", response_model=VerificationJob)

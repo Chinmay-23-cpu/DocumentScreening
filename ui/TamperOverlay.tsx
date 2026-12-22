@@ -2,7 +2,6 @@ import { useState } from "react";
 import type { Check, Layer } from "./api";
 import { Icon } from "./Icon";
 import { t as tr } from "./Preferences";
-export { PhotoComparison } from "./PhotoComparison";
 
 export type Change = {
   label: string;
@@ -13,6 +12,7 @@ export type Change = {
   pixels?: number;
   explanation: string;
   ssim: number;
+  ssim_min?: number;
   severity?: string;
   methods?: string[];
   edge_delta?: number;
@@ -145,11 +145,11 @@ export function TamperOverlay({
   }
 
   return (
-    <section className="surface alteration" aria-label={tr("Tampering locations")}>
+    <section className="surface alteration" aria-label={"SSIM review regions"}>
       <header>
         <h2>
           <Icon n="inspect" />
-          {tr("Detected tampering")}
+          Visual differences
         </h2>
         <div className="tamper-toolbar">
           {sideCounts.front > 0 && sideCounts.back > 0 && (
@@ -271,9 +271,9 @@ export function TamperOverlay({
                   y={t}
                   width={r - l}
                   height={b - t}
-                  fill="#ff4747"
+                  fill="#ffc067"
                   fillOpacity={0.22}
-                  stroke="#ff4343"
+                  stroke="#ffc067"
                   strokeWidth={u * 3.5}
                   strokeDasharray={`${8 * u} ${4 * u}`}
                 />
@@ -294,7 +294,7 @@ export function TamperOverlay({
                   {item.reason_code && (
                     <span className="reason-code-tag">{item.reason_code}</span>
                   )}
-                  <span className={"sev-pill " + severity}>{severity}</span>
+
                 </div>
               </div>
               <span>{item.explanation}</span>
@@ -367,9 +367,9 @@ export function TamperOverlay({
                           y={b0}
                           width={c - a}
                           height={d - b0}
-                          fill="#ff3b3b"
+                          fill="#ffc067"
                           fillOpacity={active ? 0.28 : 0.14}
-                          stroke={active ? "#ff3b3b" : "#ff8080"}
+                          stroke={active ? "#ffc067" : "#f6cf94"}
                           strokeWidth={u * (active ? 4 : 2.2)}
                           strokeDasharray={9 * u + " " + 5 * u}
                         />
@@ -379,14 +379,14 @@ export function TamperOverlay({
                           width={bw}
                           height={bh}
                           rx={4 * u}
-                          fill={active ? "#c81e2f" : "#ffd1cd"}
-                          stroke={active ? "#fff" : "#a71c28"}
+                          fill={active ? "#905410" : "#ffdfad"}
+                          stroke={active ? "#fff" : "#905410"}
                           strokeWidth={u * 1}
                         />
                         <text
                           x={bx}
                           y={by + 4 * u}
-                          fill={active ? "#fff" : "#4a0a12"}
+                          fill={active ? "#fff" : "#35210d"}
                           textAnchor="middle"
                           fontSize={12 * u}
                           fontWeight="bold"
@@ -400,7 +400,7 @@ export function TamperOverlay({
                 <path
                   d={`M ${w / 2} ${fromAbove ? -30 * u : h + 30 * u} L ${mid} ${start} V ${target - dy * 4 * u} m ${-8 * u} ${-dy * 10 * u} l ${8 * u} ${dy * 10 * u} l ${8 * u} ${-dy * 10 * u}`}
                   fill="none"
-                  stroke="#ff5c57"
+                  stroke="#ffc067"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   strokeWidth={3.2 * u}
@@ -428,6 +428,7 @@ export function TamperOverlay({
         <span>
           Regional SSIM {item.ssim.toFixed(3)} · Edge pixels {item.before.edges}{" "}
           → {item.after.edges}
+          {item.ssim_min != null ? ` · Minimum SSIM ${item.ssim_min.toFixed(3)}` : ""}
           {item.before.noise != null && item.after.noise != null
             ? ` · Noise ${item.before.noise} → ${item.after.noise}`
             : ""}

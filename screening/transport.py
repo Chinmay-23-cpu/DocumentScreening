@@ -1,6 +1,7 @@
 """Bound uploads before multipart parsing. Never pass a caller's filenames to a worker."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor, wait
 import hmac
 import json
 import os
@@ -191,16 +192,19 @@ def run_worker(
         else:
             data = len(front).to_bytes(4, "big") + front + (back or b"")
         last = 0
-        try:
-            while True:
-                checkpoint()
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("OCR timed out.")
-                try:
-                    out, _ = proc.communicate(data, timeout=0.25)
-                    break
-                except subprocess.TimeoutExpired:
-                    data = None
+        # Keep stdin and stdout under one communicate call. Python 3.12 can
+        # leave a partially written stdin pipe stalled on a timed retry.
+        with ThreadPoolExecutor(max_workers=1) as io:
+            output = io.submit(proc.communicate, data)
+            try:
+                while True:
+                    checkpoint()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("OCR timed out.")
+                    if wait([output], timeout=min(remaining, 0.25)).done:
+                        out, _ = output.result()
+                        break
                     try:
                         stage = int((Path(folder) / "stage").read_text())
                         if stage != last and 3 <= stage <= 11:
@@ -208,19 +212,18 @@ def run_worker(
                             progress(stage)
                     except (OSError, ValueError):
                         pass
-        finally:
-            if proc.poll() is None:
-                if os.name == "nt":
-                    subprocess.run(
-                        ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                        capture_output=True,
-                    )
-                else:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                proc.wait()
+            finally:
+                if not output.done():
+                    if os.name == "nt":
+                        subprocess.run(
+                            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                            capture_output=True,
+                        )
+                    else:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
         if proc.returncode == 2:
             raise ValueError("Document type or sides could not be confirmed.")
         if proc.returncode or not out:

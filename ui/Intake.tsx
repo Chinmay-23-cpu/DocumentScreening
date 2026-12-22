@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo, Suspense } from "react";
 import { Demo, type Props } from "./Demo";
 import { Icon } from "./Icon";
 import {
@@ -9,7 +9,7 @@ import {
   type ReviewValues,
   type Reading,
 } from "./api";
-import { PipelineView } from "./PipelineView";
+import { CardViewer, PipelineView } from "./PipelineView";
 import { t } from "./Preferences";
 import "./inspection.css";
 
@@ -33,6 +33,7 @@ type PrecheckItem = {
   threshold?: number;
   resolution?: string;
   message: string;
+  view?: { src: string; width: number; height: number };
 };
 type PrecheckResult = {
   ok: boolean;
@@ -48,12 +49,14 @@ function Slot({
   choose,
   check,
   checking,
+  compact,
 }: {
   label: string;
   url?: string;
   choose: (f?: FileList) => void;
   check?: PrecheckItem;
   checking?: boolean;
+  compact?: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
@@ -90,7 +93,7 @@ function Slot({
         />
         {url ? (
           <>
-            <img src={url} alt={label + " preview"} />
+            {!compact && <img src={url} alt={label + " preview"} />}
             {checking ? (
               <span className="precheck-pill pending">
                 {t("Checking image quality…")}
@@ -156,8 +159,14 @@ export function Intake(props: Props) {
   const [live, setLive] = useState("");
   const [precheck, setPrecheck] = useState<PrecheckResult | null>(null);
   const [checking, setChecking] = useState(false);
-  const front = usePreview(files[0]),
-    back = usePreview(files[1]);
+  const [previewSide, setPreviewSide] = useState("front");
+  const frontUrl = usePreview(files[0]);
+  const backUrl = usePreview(files[1]);
+  const views = useMemo(() => Object.fromEntries(
+    (precheck?.checks || []).flatMap((check) => check.view ? [[check.label, check.view]] : []),
+  ), [precheck]);
+  const front = views.front?.src || frontUrl;
+  const back = views.back?.src || backUrl;
   const base = job && "/cases/" + job.case_id + "/jobs/" + job.id;
   useEffect(() => {
     const f0 = files[0],
@@ -213,17 +222,7 @@ export function Intake(props: Props) {
         if (result) {
           setReading(result);
           setProblem("");
-          if (front) {
-            setLive(next.id);
-            const preview = await api<{
-              layers: Layer[];
-              values: ReviewValues;
-            }>(base + "/preview");
-            setLayers(preview.layers);
-            setValues(
-              Object.keys(preview.values).length ? preview.values : undefined,
-            );
-          }
+
         } else
           setProblem(
             next.state === "cancelled"
@@ -259,6 +258,19 @@ export function Intake(props: Props) {
       clearTimeout(timer);
     };
   }, [base]);
+  useEffect(() => {
+    if (!reading || !c?.id || job) return;
+    const controller = new AbortController();
+    api<{ layers: Layer[]; values: ReviewValues }>(
+      "/cases/" + c.id + "/jobs/" + reading.id + "/preview", "GET", undefined, controller.signal,
+    ).then((preview) => {
+      if (controller.signal.aborted) return;
+      setLayers(preview.layers);
+      setValues(Object.keys(preview.values).length ? preview.values : undefined);
+      setLive(reading.id);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [reading?.id, c?.id, job?.id]);
   function choose(i: number, list?: FileList) {
     if (busy) return;
     setProblem("");
@@ -281,12 +293,14 @@ export function Intake(props: Props) {
       return setProblem(
         "Choose a supported single-frame image (PNG, JPG, WEBP, BMP, GIF, AVIF, JP2, PPM, QOI, TGA, or ICO) up to 10 MiB.",
       );
+    setPrecheck(null);
     setFiles((old) => {
       const next = old.slice();
       if (file) next[i] = file;
       else delete next[i];
       return next;
     });
+    if (file) setPreviewSide(i === 0 ? "front" : "back");
   }
   function start() {
     void run(async () => {
@@ -330,6 +344,7 @@ export function Intake(props: Props) {
     setValues(undefined);
     setLive("");
     setProblem("");
+    setPrecheck(null);
     setFiles([]);
     setKind(r?.kind || "aadhaar");
   }
@@ -346,12 +361,24 @@ export function Intake(props: Props) {
     );
   if (job || reading) {
     const available = job || reading?.id === live;
+    const original = (side: string) => layers.find((layer) => layer.side === side && layer.id.startsWith("original_"));
+    const sizes = { ...views };
+    for (const side of ["front", "back"]) {
+      const layer = original(side);
+      if (layer?.width && layer.height) sizes[side] = { src: layer.src, width: layer.width, height: layer.height };
+    }
     return (
       <div className="inspect-wrap">
-        <div className="casebar">
-          <strong>{c?.id}</strong>
-          {!job && reading && (
-            <>
+        {problem && <p role="alert">{problem}</p>}
+        <PipelineView
+          key={job?.id || reading?.id}
+          reading={job ? undefined : reading}
+          job={job}
+          caseId={c?.id}
+          caseVersion={reading?.version ?? c?.version}
+          caseStatus={c?.status}
+          actions={!job && reading && (
+            <div className="casebar">
               {c?.screenings && c.screenings.length > 1 && (
                 <select
                   aria-label="Document version"
@@ -383,21 +410,13 @@ export function Intake(props: Props) {
               <a className="btn primary" href={"#evidence/" + c?.id}>
                 {t("Review case")}
               </a>
-            </>
+            </div>
           )}
-        </div>
-        {problem && <p role="alert">{problem}</p>}
-        <PipelineView
-          key={job?.id || reading?.id}
-          reading={job ? undefined : reading}
-          job={job}
-          caseId={c?.id}
-          caseVersion={reading?.version ?? c?.version}
-          caseStatus={c?.status}
-          front={available ? front : undefined}
-          back={available ? back : undefined}
-          layers={available ? layers : []}
+          front={front || (available ? original("front")?.src : undefined)}
+          back={back || (available ? original("back")?.src : undefined)}
+          layers={available ? layers.filter((layer) => !layer.id.startsWith("original_")) : []}
           values={available && !job ? values : undefined}
+          originalSizes={sizes}
           cancel={() =>
             void run(async () => {
               await api(base + "/cancel", "POST");
@@ -407,8 +426,20 @@ export function Intake(props: Props) {
       </div>
     );
   }
+  const previewing = !!(front || back);
+  const pendingSide = previewSide === "back" && back || !front ? "back" : "front";
   return (
-    <div className="intake-new">
+    <div className={previewing ? "inspect-wrap intake-preview" : "intake-new"}>
+      {previewing && (
+        <section className="surface viewer-surface">
+          <header><h2><Icon n="cube" />{t("Document view")}</h2></header>
+          <Suspense fallback={<p className="no-image">Loading viewer…</p>}>
+            <CardViewer front={front} back={back} side={pendingSide} onSide={setPreviewSide} originalSizes={views}
+              regions={[]} running={false} />
+          </Suspense>
+        </section>
+      )}
+      <div className="intake-controls">
       <section className="surface intake-form">
         <header>
           <h2>{t("Document type")}</h2>
@@ -428,6 +459,7 @@ export function Intake(props: Props) {
                 if (kind !== k) {
                   setKind(k);
                   setFiles([]);
+                  setPrecheck(null);
                   setProblem("");
                 }
               }}
@@ -449,6 +481,7 @@ export function Intake(props: Props) {
             url={front}
             choose={(l) => choose(0, l)}
             checking={checking && !!files[0]}
+            compact={previewing}
             check={precheck?.checks.find((item) => item.label === "front")}
           />
           {kind === "aadhaar" && (
@@ -457,6 +490,7 @@ export function Intake(props: Props) {
               url={back}
               choose={(l) => choose(1, l)}
               checking={checking && !!files[1]}
+              compact={previewing}
               check={precheck?.checks.find((item) => item.label === "back")}
             />
           )}
@@ -509,6 +543,7 @@ export function Intake(props: Props) {
             {t("Synthetic demo")}
           </button>
         )}
+      </div>
       </div>
     </div>
   );

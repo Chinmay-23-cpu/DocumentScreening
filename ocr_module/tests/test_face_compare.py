@@ -260,3 +260,14 @@ def test_compare_face_pair_modes_and_abstention_reason() -> None:
     missing = compare_face_pair(a, None, mode="card_to_card", config=cfg, detector=det, embedders=embs)
     assert missing["combined"] is None
     assert missing["abstention_reason"] == "REFERENCE_PHOTO_MISSING"
+
+
+def test_portrait_preview_can_show_both_crops_without_a_score(monkeypatch):
+    from ocr_module import bridge, pan_photo
+
+    crop = np.full((36, 28, 3), 100, dtype=np.uint8)
+    monkeypatch.setattr(pan_photo, "detect_pan_card_photo", lambda _: (crop, (0, 0, 28, 36)))
+    result = bridge._portrait_preview({"photo_match": {"combined": None}}, crop, crop, "aadhaar")
+    assert result["ocr"].startswith("data:image/jpeg;base64,")
+    assert result["qr"].startswith("data:image/jpeg;base64,")
+    assert result["ocr_source"] == "Detected portrait area"

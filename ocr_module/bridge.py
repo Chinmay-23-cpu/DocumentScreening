@@ -249,6 +249,35 @@ def _compare_reference_portraits(
         raw["qr_original_face_match"] = qr_res
 
 
+def _portrait_preview(raw, front, qr_photo, kind):
+    import cv2
+
+    from .face_compare import _encode_thumbnail_data_url
+    from .pan_photo import detect_pan_card_photo
+
+    face = (raw.get("photo") or {}).get("face_match") or raw.get("photo_match") or {}
+    printed = face.get("card_photo")
+    source = "Aligned printed face" if printed else None
+    if not printed and front is not None:
+        try:
+            crop, _ = detect_pan_card_photo(front)
+        except cv2.error:
+            crop = None
+        if crop is None and kind == "aadhaar" and (raw.get("sides") or {}).get("front") == "FRONT":
+            h, w = front.shape[:2]
+            if w > h:
+                crop = front[int(h * 0.22):int(h * 0.65), int(w * 0.08):int(w * 0.30)]
+                source = "Expected portrait area"
+        printed = _encode_thumbnail_data_url(crop)
+        if printed and not source:
+            source = "Detected portrait area"
+    return {
+        "ocr": printed,
+        "qr": face.get("qr_photo") or _encode_thumbnail_data_url(qr_photo),
+        "ocr_source": source,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--pipe", action="store_true")
@@ -321,16 +350,11 @@ def main(argv=None):
 
         values = comparison_values(raw) if args.pipe else {}
         if args.pipe:
-            face = (
-                (raw.get("photo") or {}).get("face_match")
-                or raw.get("photo_match")
-                or {}
-            )
-            if face.get("combined") is not None:
-                values["portrait"] = {
-                    "ocr": face.get("card_photo"),
-                    "qr": face.get("qr_photo"),
-                }
+            if upload_front_img is None:
+                upload_front_img = _decode_uploaded_image(front, None)[0]
+            portraits = _portrait_preview(raw, upload_front_img, upload_qr_photo, args.doc_type)
+            if portraits["ocr"] or portraits["qr"]:
+                values["portrait"] = portraits
             if ref_front_bytes or ref_back_bytes or ref_flags:
                 ref_front_img = _decode_ref_bytes(ref_front_bytes)
                 ref_back_img = _decode_ref_bytes(ref_back_bytes)

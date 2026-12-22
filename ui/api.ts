@@ -43,7 +43,7 @@ export type FacePair={combined?:number|null;score_arcface?:number|null;score_ada
 export type Job={outcomes?:Record<string,string>;checks?:Check[];id:string;case_id:string;state:string;stage:number;kind:string;at:string}
 export type Check={id:string;stage:number;status:string;source:string;required:boolean;action:string;side:string;explanation:string;measurement:Record<string,unknown>;region?:number[];confidence?:number;expected?:string|number}
 export type Reading={id:string;kind:string;actor:string;version:number;at:string;assessment:{local_reference?:boolean;duration_ms?:number;rejected?:boolean;evidence_strength?:string;altered_count?:number;comparison?:Comparison[];discard_reasons?:DiscardReason[];auto_decision?:"VALID"|"TAMPERED"|"REUPLOAD"|"INCONCLUSIVE";auto_decision_reason?:string|null;verdict:string;explanation:string;coverage:string;masked_reference?:string;stages:{stage:number;title:string;status:string}[];checks:Check[]}}
-export type Layer={side:string;id:string;src:string;label:string}
+export type Layer={side:string;id:string;src:string;label:string;width?:number;height?:number}
 
 export type Comparison = {reference?:string;note?:string;key:string;label:string;outcome:string;printed:boolean;decoded:boolean;basis:string;side?:string;region?:number[];confidence?:number;similarity?:number}
-export type ReviewValues = Record<string,{ocr:string|null;qr:string|null;reference?:string|null;reference_qr?:string|null}>
+export type ReviewValues = Record<string,{ocr:string|null;qr:string|null;reference?:string|null;reference_qr?:string|null;ocr_source?:string|null}>

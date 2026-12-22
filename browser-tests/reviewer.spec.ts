@@ -262,7 +262,7 @@ test("sidebar preference, case skeleton and inline sample transition",async({pag
     await expect(page.getByRole("button",{name:"Expand sidebar"})).toBeVisible();
   } finally {releaseList();}
   await expect(page.locator(".preview-list")).toHaveCount(0);
-  await page.getByRole("button",{name:"Upload",exact:true}).click();
+  await page.locator("#workspace-nav").getByRole("button",{name:"Upload",exact:true}).click();
   await page.getByRole("button",{name:"Expand sidebar"}).click();
   if(await page.getByRole("button",{name:"Synthetic demo"}).isVisible())await page.getByRole("button",{name:"Synthetic demo"}).click();
   await page.getByRole("button",{name:"load a sample"}).click();

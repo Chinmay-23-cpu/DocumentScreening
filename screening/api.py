@@ -4,7 +4,7 @@ import time
 from threading import Lock
 from . import jobs, readiness
 from .transport import BodyGuard, HEADERS
-from .assessment import STAGES, clearance_blocked
+from .assessment import STAGES, assessment_for_review, clearance_blocked
 import base64
 import hashlib
 import hmac
@@ -241,6 +241,7 @@ def evidence(case):
         status=status_for(case,any(j["state"]=="running" for j in current_jobs)) if case.get("screenings") else case["status"],
         clearance_blocked=clearance_blocked(case.get("screenings", [])),
         jobs=current_jobs,
+        screenings=[{**r, "assessment": assessment_for_review(r["assessment"])} for r in case.get("screenings", [])],
         events=storage.events(case["id"]),
         documents=[
             {

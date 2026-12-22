@@ -2,7 +2,7 @@
 
 from html import escape
 
-from .assessment import STAGES
+from .assessment import STAGES, assessment_for_review
 
 CSS = """
 *{box-sizing:border-box}
@@ -57,12 +57,15 @@ def summary_grid(item, case_status):
         if c["stage"] == 12
     )
     duration = f"{a['duration_ms'] / 1000:.2f} s" if a.get("duration_ms") is not None else "—"
-    basis = "Local reference" if a.get("local_reference") else "External check"
-    strength = a.get("evidence_strength") or ("Strong" if a.get("rejected") and changes else "Moderate")
+    basis = "OCR and QR" if a.get("reference_review_only") else "Local reference" if a.get("local_reference") else "External check"
+    strength = a.get("evidence_strength") or (
+        "Not rated" if a.get("reference_review_only")
+        else "Strong" if a.get("rejected") and changes else "Moderate"
+    )
     cards = [
         ("Document type", item["kind"].upper()),
         ("Masked reference", a.get("masked_reference") or "Unavailable"),
-        ("Altered regions", changes),
+        ("Judge SSIM regions" if a.get("reference_review_only") else "Altered regions", changes),
         ("Evidence strength", strength),
         ("Case status", case_status),
         ("Basis", basis),
@@ -74,14 +77,15 @@ def summary_grid(item, case_status):
     ) + "</div>"
 
 
-def comparison_table(rows, kind):
+def comparison_table(rows, kind, *, reference_review_only=False):
     if not rows:
         return ""
     title = "PAN" if kind == "pan" else "Aadhaar"
     parts = [
         f"<h3>{title} field comparison</h3><table><thead><tr>"
         "<th>Field</th><th>Printed text (OCR)</th><th>Decoded QR</th>"
-        "<th>Local original</th><th>Result</th></tr></thead><tbody>"
+        + ("" if reference_review_only else "<th>Local original</th>")
+        + "<th>Result</th></tr></thead><tbody>"
     ]
     for row in rows:
         printed = fmt(row["side"]).title() if row["printed"] else "Unreadable"
@@ -94,7 +98,9 @@ def comparison_table(rows, kind):
             result += f"<br><small>{fmt(row['note'])}</small>"
         parts.append(
             f"<tr><td>{fmt(row['label'])}<br><small>{fmt(row['basis'])}</small></td>"
-            f"<td>{printed}</td><td>{qr}</td><td>{ref}</td><td>{result}</td></tr>"
+            f"<td>{printed}</td><td>{qr}</td>"
+            + ("" if reference_review_only else f"<td>{ref}</td>")
+            + f"<td>{result}</td></tr>"
         )
     parts.append("</tbody></table><p><small>Raw personal field values are withheld from saved reports.</small></p>")
     return "".join(parts)
@@ -130,7 +136,7 @@ def _pair_row(label, data):
     return f"<tr><td>{escape(label)}</td><td>{fmt(reason)}</td></tr>"
 
 
-def portrait_section(checks):
+def portrait_section(checks, *, reference_review_only=False):
     face_check = next((c for c in checks if c["id"] == "face"), None)
     if not face_check or face_check["status"] == "NOT_APPLICABLE":
         return ""
@@ -155,7 +161,7 @@ def portrait_section(checks):
         ("Aligned resolution", aligned),
         ("Face alignment", align_status),
         ("ArcFace cosine similarity", sim),
-        ("Portrait status", fmt(face.get("status") or face_check["status"])),
+        ("Portrait status", fmt(face.get("status") or face_check["status"] if not reference_review_only or face_check["status"] == "FAIL" else face_check["status"])),
     ]
     if face.get("score_arcface") is not None:
         rows.append(("ArcFace score", f"{float(face['score_arcface']):.4f}"))
@@ -163,12 +169,27 @@ def portrait_section(checks):
         rows.append(("AdaFace score", f"{float(face['score_adaface']):.4f}"))
     if face.get("abstention_reason"):
         rows.append(("Abstention reason", fmt(face["abstention_reason"])))
+    if reference_review_only and face.get("combined") is not None:
+        rows.append((
+            "Threshold calibration",
+            "Calibrated"
+            if face.get("calibrated")
+            else "Provisional · flagged for mismatch"
+            if face_check["status"] == "FAIL"
+            else "Provisional · manual comparison",
+        ))
     pair_rows = "".join(
         [
-            _pair_row("Printed photo vs QR photo", face),
+            _pair_row(
+                "Printed photo vs QR photo",
+                {**face, "status": face_check["status"]}
+                if reference_review_only and face_check["status"] != "FAIL"
+                else face,
+            ),
+        ] + ([] if reference_review_only else [
             _pair_row("Printed photo vs Enrolled original", face.get("original_face_match")),
             _pair_row("QR photo vs Enrolled original QR", face.get("qr_original_face_match")),
-        ]
+        ])
     )
     return (
         "<h3>Portrait verification</h3><table><thead><tr><th>Measurement</th><th>Value</th></tr></thead><tbody>"
@@ -178,7 +199,7 @@ def portrait_section(checks):
     )
 
 
-def location_maps(checks):
+def location_maps(checks, *, reference_review_only=False):
     parts = []
     number = 0
     for c in checks:
@@ -191,7 +212,7 @@ def location_maps(checks):
         badge_w = max(24, w * 0.055)
         badge_h = max(18, h * 0.058)
         parts.append(
-            f'<div class="map-section"><h3>Detected tampering · {fmt(c["side"]).title()} side</h3>'
+            f'<div class="map-section"><h3>{"Judge SSIM differences" if reference_review_only else "Detected tampering"} · {fmt(c["side"]).title()} side</h3>'
             f'<svg width="100%" viewBox="0 0 {w} {h}" role="img" aria-label="Detected tampering map">'
             f'<rect width="100%" height="100%" fill="#f4f8fa" stroke="#a9bdc4"/>'
         )
@@ -215,7 +236,9 @@ def location_maps(checks):
                 f'<div class="finding-card"><b>#{number} {fmt(change["label"])} ({fmt(change.get("action") or "Changed")})</b> '
                 f'<span class="tag {escape(sev)}">{escape(sev.title())} severity</span>'
                 f'<p>{fmt(change["explanation"])}</p>'
-                f'<small>Regional SSIM {fmt(change["ssim"])} · Edges {fmt(before.get("edges"))} → {fmt(after.get("edges"))} '
+                f'<small>Mean regional SSIM {fmt(change["ssim"])}'
+                + (f' · Minimum {fmt(change["ssim_min"])}' if "ssim_min" in change else "")
+                + f' · Edges {fmt(before.get("edges"))} → {fmt(after.get("edges"))} '
                 f'· Stroke {fmt(before.get("stroke_px"))} → {fmt(after.get("stroke_px"))} px '
                 f'· Noise {fmt(before.get("noise"))} → {fmt(after.get("noise"))}</small>'
                 f'<div>{methods}</div></div>'
@@ -237,26 +260,36 @@ def report(case, events):
     <h1>Screening report</h1><p>{fmt(case["id"])} · Evidence version v{version} · Status: <b>{fmt(case_status)}</b> · {attempts} attempt{'s' if attempts != 1 else ''}</p>"""
     ]
     for idx, item in enumerate(reversed(case["screenings"])):
-        a = item["assessment"]
+        a = assessment_for_review(item["assessment"])
+        item = {**item, "assessment": a}
         attempt_label = "Latest attempt" if idx == 0 else "Previous attempt"
         rejected_cls = " rejected" if a.get("rejected") else ""
-        decision = a.get("auto_decision") or fmt(a["verdict"])
-        decision_reason = a.get("auto_decision_reason") or a["explanation"]
-        banner_title = (
-            ("REJECTED · " if a.get("rejected") else "")
-            + fmt(decision)
-            + (" · " + fmt(a["verdict"]) if a.get("auto_decision") else "")
+        banner_title = {
+            "REFERENCE_MATCH": "Verified against local original",
+            "CHECKS_PASSED": "Checks passed",
+            "TAMPERED": "Tampered document",
+            "DISCREPANCY_DETECTED": "REJECTED · Discrepancy detected",
+            "MANUAL_REVIEW": "Manual review",
+            "REUPLOAD_REQUIRED": "Reupload required",
+            "VERIFICATION_UNAVAILABLE": "Verification unavailable",
+            "PROCESSING_FAILED": "Processing failed",
+        }.get(a["verdict"], fmt(a["verdict"]))
+        automated_note = (
+            f'<p><b>Automated assessment</b> · {fmt(a["auto_decision_reason"])}</p>'
+            if a["verdict"] == "MANUAL_REVIEW"
+            and a.get("auto_decision") in {"VALID", "TAMPERED"}
+            and a.get("auto_decision_reason")
+            else ""
         )
         parts.append(
             f"""<h2>{attempt_label} · {fmt(item["kind"]).upper()} · {fmt(a["masked_reference"])} · v{item["version"]}</h2>
         <p>{fmt(item["at"])} · Reviewer {escape(item["actor"])}</p>
         <div class="verdict-card{rejected_cls}"><strong>{banner_title}</strong>
-        <p>{fmt(decision_reason)}</p><small>{fmt(a["coverage"])}</small></div>
+        <p>{fmt(a["explanation"])}</p>{automated_note}<small>{fmt(a["coverage"])}</small></div>
         {summary_grid(item, case_status)}
         {discard_reasons_section(a.get("discard_reasons"))}
-        {location_maps(a["checks"])}
-        {comparison_table(a.get("comparison"), item["kind"])}
-        {portrait_section(a["checks"])}
+        {comparison_table(a.get("comparison"), item["kind"], reference_review_only=a.get("reference_review_only", False))}
+        {portrait_section(a["checks"], reference_review_only=a.get("reference_review_only", False))}
         <h3>Verification checks</h3>
         <table><thead><tr><th>Check</th><th>Outcome</th><th>Evidence and measurements</th></tr></thead><tbody>"""
         )
@@ -270,11 +303,20 @@ def report(case, events):
                 data["expected"] = c["expected"]
             if c["confidence"] is not None:
                 data["confidence"] = c["confidence"]
+            next_step = (
+                f'<br><small>Next step · {fmt(c["action"])}</small>'
+                if c.get("action") and c["status"] not in {"PASS", "NOT_APPLICABLE"}
+                else ""
+            )
             parts.append(
-                f"""<tr><td>{fmt(STAGES[c["stage"] - 1])}<br><small>{fmt(c["id"])} · {fmt(c["side"])}</small></td>
-            <td>{fmt(c["status"])}</td><td>{fmt(c["explanation"])}<br><small>{fmt(data)}</small></td></tr>"""
+                f"""<tr><td>{fmt(STAGES[c["stage"] - 1])}<br><small>{fmt(c["id"])} · {fmt(c["side"])}{ " · Judge view" if a.get("reference_review_only") and c["stage"] in (3, 12) else ""}</small></td>
+            <td>{fmt(c["status"])}</td><td>{fmt(c["explanation"])}<br><small>{fmt(data)}</small>
+            {next_step}</td></tr>"""
             )
         parts.append("</tbody></table>")
+        maps = location_maps(a["checks"], reference_review_only=a.get("reference_review_only", False))
+        if maps:
+            parts.append(maps)
     parts.append("<h2>Human review</h2>")
     if not case["decisions"]:
         parts.append("<p>No reviewer decision recorded.</p>")

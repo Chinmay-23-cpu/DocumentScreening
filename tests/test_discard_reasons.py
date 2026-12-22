@@ -187,9 +187,10 @@ def test_qr_region_altered_distinguishes_agreeing_values():
     row = summary(case)
     assert row["primary_discard_reason"]
     html = render_report(case, [])
-    assert "Why this document was discarded / flagged" in html
-    assert "Pixel-identical to enrolled original" in html
-    assert "0.1100 cosine" in html
+    assert "Earlier visual warnings were excluded" in html
+    assert "Why this document was discarded / flagged" not in html
+    assert "Pixel-identical to enrolled original" not in html
+    assert "0.1100 cosine" not in html
 
 
 def test_reference_enrollment_store_lifecycle_and_matcher_integration(tmp_path, monkeypatch):

@@ -63,6 +63,52 @@ AADHAAR_LABELS = {
     "pincode": "Postal PIN",
 }
 
+FORMAT_RULES = {
+    "pan_format_ok": ("PAN letter/digit pattern", ("pan_number",)),
+    "entity_type_valid": ("PAN holder type", ("pan_number",)),
+    "dob_valid": ("birth or incorporation date", ("dob",)),
+    "name_format_ok": ("name format", ("name",)),
+    "parent_name_format_ok": ("parent name format", ("parent_name",)),
+    "last4_ok": ("masked Aadhaar ending", ("last4",)),
+    "uid_format_ok": ("12-digit Aadhaar number", ("last4",)),
+    "gender_valid": ("gender field format", ("gender",)),
+    "uid_verhoeff_ok": ("Aadhaar checksum", ("last4",)),
+    "uid_first_digit_ok": ("Aadhaar leading digit", ("last4",)),
+}
+
+SOFT_CHAR5_NOTE = (
+    " Note: PAN fifth letter does not match the last word's initial "
+    "(soft signal only; valid cards can differ due to initials, name order, or surname changes)."
+)
+
+_PAN_HARD_RULES = (
+    "pan_format_ok",
+    "entity_type_valid",
+    "dob_valid",
+    "name_format_ok",
+    "parent_name_format_ok",
+    "father_name_format_ok",
+)
+
+
+_LIMITED_FACE_FLAGS = frozenset({"ALIGNMENT_FALLBACK", "LOW_CARD_QUALITY", "LOW_QR_QUALITY"})
+
+
+def _is_face_mismatch(face: dict | None) -> bool:
+    """True when card and QR portraits differ without quality or alignment limitations."""
+    if not isinstance(face, dict) or face.get("combined") is None:
+        return False
+    if face.get("status") != "DIFFERENT_PERSON_LIKELY":
+        return False
+    return not _LIMITED_FACE_FLAGS.intersection(face.get("quality_flags") or [])
+
+
+def _only_soft_char5_failed(measurement: dict) -> bool:
+    """True when a historical PAN standards failure came only from the soft char5 heuristic."""
+    if measurement.get("pan_char5_matches_name") is not False:
+        return False
+    return all(measurement.get(key) is not False for key in _PAN_HARD_RULES)
+
 
 class Comparison(BaseModel):
     key: str
@@ -170,6 +216,7 @@ AutoDecision = Literal["VALID", "TAMPERED", "REUPLOAD", "INCONCLUSIVE"]
 class Assessment(BaseModel):
     duration_ms: int | None = None
     local_reference: bool = False
+    reference_review_only: bool = False
     rejected: bool = False
     evidence_strength: str | None = None
     altered_count: int = 0
@@ -199,6 +246,11 @@ def _compute_auto_decision(
     standards = by_id.get("standards")
     face = by_id.get("face")
     face_status = (face.measurement or {}).get("status") if face else None
+    face_mismatch = _is_face_mismatch(face.measurement if face else None)
+
+    has_pixel_changes = any(
+        c.stage == 12 and (c.measurement or {}).get("changes") for c in checks
+    )
 
     if (
         verdict in {"TAMPERED", "DISCREPANCY_DETECTED"}
@@ -206,9 +258,10 @@ def _compute_auto_decision(
         or paired is False
         or (sig and sig.status == "FAIL")
         or (printed and printed.status == "FAIL")
-        or face_status == "DIFFERENT_PERSON_LIKELY"
+        or (standards and standards.status == "FAIL")
+        or face_mismatch
     ):
-        if verdict == "TAMPERED":
+        if verdict == "TAMPERED" and has_pixel_changes:
             return "TAMPERED", "Localized pixel tampering detected against the enrolled original."
         if paired is False:
             return "TAMPERED", "Front and back images belong to different enrolled documents."
@@ -216,10 +269,14 @@ def _compute_auto_decision(
             return "TAMPERED", "QR cryptographic signature verification failed."
         if printed and printed.status == "FAIL":
             return "TAMPERED", "Printed text disagrees with decoded QR data."
-        if face_status == "DIFFERENT_PERSON_LIKELY":
+        if standards and standards.status == "FAIL":
+            return "TAMPERED", "Document failed printed validity criteria and is flagged as tampered."
+        if face_mismatch:
             return "TAMPERED", "Card photograph does not match the embedded QR portrait."
         return "TAMPERED", "Tampering or critical discrepancy detected."
 
+    if verdict == "PROCESSING_FAILED":
+        return "INCONCLUSIVE", "Processing stopped before verification could finish."
     if verdict == "REFERENCE_MATCH":
         return "VALID", "Exact match against the enrolled original document."
     if verdict == "CHECKS_PASSED":
@@ -257,8 +314,6 @@ def _compute_auto_decision(
     ):
         return "REUPLOAD", "Image is blurry or shows the wrong document/side. Reupload a clear capture."
 
-    if verdict == "PROCESSING_FAILED":
-        return "INCONCLUSIVE", "Processing stopped before verification could finish."
     if sig is None or sig.status == "UNAVAILABLE":
         return "INCONCLUSIVE", "No verifiable issuer signature or enrolled original was available to prove authenticity."
     if printed is None or printed.status != "PASS":
@@ -268,7 +323,7 @@ def _compute_auto_decision(
     return "INCONCLUSIVE", "Insufficient conclusive evidence to declare valid or tampered."
 
 
-def decide(checks: list[Check], masked=None, failed=False):
+def decide(checks: list[Check], masked=None, failed=False, *, reference_review_only=False):
     by_id = {c.id: c.status for c in checks}
     mandatory = {
         "file",
@@ -285,8 +340,24 @@ def decide(checks: list[Check], masked=None, failed=False):
         "preprocessing",
         "face",
     }
-    missing = mandatory - set(by_id)
-    required = [c for c in checks if c.required]
+    decision_checks = checks
+    standards = next((c for c in checks if c.id == "standards"), None)
+    pan_rules = next((c for c in checks if c.id == "standards" and "pan_format_ok" in c.measurement), None)
+    face_check = next((c for c in checks if c.id == "face"), None)
+    if reference_review_only:
+        mandatory = {"printed"}
+        if pan_rules:
+            pan_rules.required = True
+            mandatory.add("standards")
+        elif standards and standards.status == "FAIL":
+            standards.required = True
+            mandatory.add("standards")
+        if face_check and face_check.status == "FAIL":
+            face_check.required = True
+            mandatory.add("face")
+        decision_checks = [c for c in checks if c.id in mandatory]
+    missing = mandatory - {c.id for c in decision_checks}
+    required = [c for c in decision_checks if c.required]
     measured = sum(c.status in ("PASS", "FAIL") for c in required)
     coverage = (
         f"{measured} of {len(required) + len(missing)} required checks conclusive"
@@ -298,7 +369,34 @@ def decide(checks: list[Check], masked=None, failed=False):
     ]
     issues.extend(sorted(missing))
     rejected = by_id.get("printed") == "FAIL"
-    if rejected:
+    standards_failed = (
+        standards is not None
+        and standards.status == "FAIL"
+        and (not reference_review_only or standards in decision_checks)
+    )
+    face_failed = (
+        face_check is not None
+        and face_check.status == "FAIL"
+        and (not reference_review_only or face_check in decision_checks)
+    )
+    if standards_failed or face_failed:
+        rejected = True
+        verdict = "TAMPERED"
+        parts = []
+        if standards_failed:
+            std_reason = standards.explanation
+            if "tampered" not in std_reason.lower():
+                std_reason = f"Tampered: failed validity criteria. {std_reason}"
+            parts.append(std_reason)
+        if face_failed:
+            face_reason = face_check.explanation
+            if "tampered" not in face_reason.lower():
+                face_reason = f"Tampered: portrait mismatch. {face_reason}"
+            parts.append(face_reason)
+        if by_id.get("printed") == "FAIL":
+            parts.append(next(c.explanation for c in checks if c.id == "printed"))
+        reason = " ".join(parts)
+    elif rejected:
         verdict = "DISCREPANCY_DETECTED"
         reason = next(c.explanation for c in checks if c.id == "printed")
     elif failed:
@@ -308,7 +406,7 @@ def decide(checks: list[Check], masked=None, failed=False):
         )
     elif by_id.get("signature") == "FAIL":
         verdict, reason = (
-            "DISCREPANCY_DETECTED",
+            "VERIFICATION_UNAVAILABLE" if reference_review_only else "DISCREPANCY_DETECTED",
             "The supported QR signature check failed. Confirm with the issuer.",
         )
     elif any(c.status == "FAIL" and c.stage in (2, 5) for c in checks):
@@ -321,13 +419,17 @@ def decide(checks: list[Check], masked=None, failed=False):
             "VERIFICATION_UNAVAILABLE",
             "Neither readable printed evidence nor a decoded QR was available.",
         )
-    elif issues or any(c.status in ("FAIL", "UNCERTAIN") for c in checks):
+    elif issues or any(c.status in ("FAIL", "UNCERTAIN") for c in decision_checks):
         verdict, reason = (
             "MANUAL_REVIEW",
             "Review incomplete or conflicting evidence against the document.",
         )
     else:
         verdict, reason = "CHECKS_PASSED", "All required checks passed."
+    if reference_review_only and verdict == "CHECKS_PASSED":
+        reason = "The required printed fields agree with the decoded QR data."
+        if pan_rules:
+            reason += " The PAN format rules passed."
     if issues and not failed and not rejected:
         reason += " Outstanding checks include " + ", ".join(issues) + "."
     stages = []
@@ -338,7 +440,10 @@ def decide(checks: list[Check], masked=None, failed=False):
                 status
                 for status in ("FAIL", "UNCERTAIN", "UNAVAILABLE", "PASS")
                 if any(
-                    c.status == status and (c.required or status == "PASS")
+                    c.status == status and (
+                        c.required or status == "PASS"
+                        or reference_review_only
+                    )
                     for c in relevant
                 )
             ),
@@ -347,12 +452,15 @@ def decide(checks: list[Check], masked=None, failed=False):
         if i == 13:
             status = {
                 "CHECKS_PASSED": "PASS",
+                "TAMPERED": "FAIL",
                 "DISCREPANCY_DETECTED": "FAIL",
                 "VERIFICATION_UNAVAILABLE": "UNAVAILABLE",
                 "PROCESSING_FAILED": "FAIL",
             }.get(verdict, "UNCERTAIN")
         stages.append(dict(stage=i, title=title, status=status))
-    auto_decision, auto_reason = _compute_auto_decision(checks, verdict, rejected)
+    auto_decision, auto_reason = _compute_auto_decision(decision_checks, verdict, rejected)
+    if reference_review_only:
+        auto_reason = reason
     return Assessment(
         stages=stages,
         verdict=verdict,
@@ -364,6 +472,7 @@ def decide(checks: list[Check], masked=None, failed=False):
         checks=checks,
         discard_reasons=build_discard_reasons(checks, [], verdict),
         masked_reference=masked,
+        reference_review_only=reference_review_only,
     )
 
 
@@ -421,15 +530,21 @@ def collect(kind, quality, evidence, layouts):
         side = "back" if i else "front"
         suffix = "_back" if i else ""
         aligned = layout.get("alignment_confidence")
+        local = layout.get("mode") == "local_original"
         add(
             "alignment" + suffix,
             3,
             "PASS" if aligned else "UNAVAILABLE",
             "Feature registration",
-            "Matched reference landmarks."
-            if aligned
-            else "No reliable registration to a reference.",
-            data=layout.get("quality") or {},
+            (
+                "The enrolled reference is in the uploaded image frame."
+                if local else "Matched reference landmarks."
+            ) if aligned else "No reliable registration to a reference.",
+            data={
+                **(layout.get("quality") or {}),
+                **({"mode": layout.get("match_mode"), "rotation_degrees": layout.get("rotation")}
+                   if local else {}),
+            },
             confidence=aligned,
             side=side,
         )
@@ -478,12 +593,17 @@ def collect(kind, quality, evidence, layouts):
             side=side,
         )
     if not pan:
+        consistency = evidence.get("consistency", "UNAVAILABLE")
         add(
             "side_consistency",
             7,
-            evidence.get("consistency", "UNAVAILABLE"),
+            consistency,
             "Printed identifiers",
-            "Compared shared identifier digits across sides where readable.",
+            {
+                "PASS": "Readable printed identifier digits agree across both sides.",
+                "FAIL": "Printed identifier digits disagree between the front and back.",
+            }.get(consistency, "Both sides need readable identifier digits for a direct comparison."),
+            side="both",
         )
     needed = (
         ["name", "pan_number", "dob"] if pan else ["name", "dob", "gender", "last4"]
@@ -494,9 +614,9 @@ def collect(kind, quality, evidence, layouts):
         6,
         "PASS" if not missing else "UNCERTAIN" if fields else "UNAVAILABLE",
         "Local OCR",
-        "Required printed fields extracted."
+        evidence.get("worker_issue") or ("Required printed fields extracted."
         if not missing
-        else "Unreadable or absent fields include " + ", ".join(missing) + ".",
+        else "Unreadable or absent fields include " + ", ".join(missing) + "."),
         {"extracted": list(fields), "date_precision": evidence.get("precision")},
     )
     for k, f in fields.items():
@@ -520,31 +640,60 @@ def collect(kind, quality, evidence, layouts):
             "dob_valid",
         ]
     )
-    if pan and individual:
-        keys.append("pan_char5_matches_name")
-        if "parent_name" in fields:
-            keys.append("parent_name_format_ok")
+    if pan and individual and "parent_name" in fields:
+        keys.append("parent_name_format_ok")
     if not pan and not validation.get("masked"):
         keys.extend(["uid_verhoeff_ok", "uid_first_digit_ok"])
+    measured_rules = {
+        key: validation.get(key) if all(field in fields for field in FORMAT_RULES[key][1]) else None
+        for key in keys
+    }
+    failed_rules = [FORMAT_RULES[k][0] for k in keys if measured_rules[k] is False]
+    unavailable_rules = [FORMAT_RULES[k][0] for k in keys if measured_rules[k] is None]
+    soft_char5_note = (
+        SOFT_CHAR5_NOTE
+        if (
+            pan
+            and individual
+            and "pan_number" in fields
+            and "name" in fields
+            and validation.get("pan_char5_matches_name") is False
+        )
+        else ""
+    )
+    rules_reason = (
+        "Failed format rules include " + ", ".join(failed_rules) + ". "
+        "Document is flagged as tampered because it did not pass the validity criteria. "
+        if failed_rules else ""
+    ) + (
+        "Rules without usable data include " + ", ".join(unavailable_rules) + ". "
+        if unavailable_rules else ""
+    )
     standard = (
-        "PASS"
-        if not missing and all(validation.get(k) is True for k in keys)
-        else "UNCERTAIN"
-        if fields
-        else "UNAVAILABLE"
+        "FAIL" if failed_rules else
+        "PASS" if not missing and not unavailable_rules else
+        "UNCERTAIN" if fields else "UNAVAILABLE"
     )
     add(
         "standards",
         7,
         standard,
         "Printed field rules",
-        "Format checks cannot establish issuer authenticity."
+        (rules_reason or ("All applicable printed format rules passed. " if standard == "PASS"
+                          else "Some required printed fields could not be read. "))
+        + "These rules check document format."
         + (
             " Masked number excludes checksum validation."
             if validation.get("masked")
             else ""
+        )
+        + soft_char5_note,
+        validation | measured_rules,
+        action=(
+            "Do not accept this submission. It failed the validity criteria and is flagged as tampered; inspect the original manually."
+            if failed_rules
+            else "Inspect the original and confirm manually."
         ),
-        validation,
     )
     if pan:
         region = evidence.get("signature_region")
@@ -672,15 +821,25 @@ def collect(kind, quality, evidence, layouts):
         or "front",
     )
     face = evidence.get("face", {})
+    limited = {"ALIGNMENT_FALLBACK", "LOW_CARD_QUALITY", "LOW_QR_QUALITY"}.intersection(
+        face.get("quality_flags") or []
+    )
+    face_mismatch = _is_face_mismatch(face)
     applicable = not pan or individual or not validation.get("entity_type_valid")
     status = (
         "NOT_APPLICABLE"
         if not applicable
         else "UNAVAILABLE"
         if face.get("combined") is None
-        else ("PASS" if face.get("status") == "SAME_PERSON_LIKELY" else "UNCERTAIN")
+        else (
+            "PASS"
+            if face.get("status") == "SAME_PERSON_LIKELY"
+            else "FAIL"
+            if face_mismatch
+            else "UNCERTAIN"
+        )
     )
-    if status == "PASS" and not face.get("calibrated"):
+    if status == "PASS" and (not face.get("calibrated") or limited):
         status = "UNCERTAIN"
     add(
         "face",
@@ -688,7 +847,14 @@ def collect(kind, quality, evidence, layouts):
         status,
         "Card and QR portraits",
         (
-            "Both portraits aligned. Similarity is supporting evidence only."
+            (
+                f"Card photograph does not match the embedded QR portrait (cosine {float(face['combined']):.3f}). "
+                "Document is flagged as tampered; inspect both portraits manually."
+                if face_mismatch
+                else "Image quality or alignment limits the face score. Compare the available portraits visually."
+                if limited
+                else "Face similarity is supporting evidence. Compare the portraits visually if the result is inconclusive."
+            )
             if face.get("combined") is not None
             else "No comparable QR portrait or printed face was recovered."
         )
@@ -696,6 +862,11 @@ def collect(kind, quality, evidence, layouts):
         else "Non-individual holder.",
         face,
         required=applicable,
+        action=(
+            "Do not accept this submission. Card and QR portraits do not match; inspect the original manually."
+            if face_mismatch
+            else "Inspect the original and confirm manually."
+        ),
         region=evidence.get("portrait_region"),
         side=evidence.get("portrait_side", "front"),
     )
@@ -710,18 +881,54 @@ def collect(kind, quality, evidence, layouts):
     return sorted(checks, key=lambda c: c.stage)
 
 
-def assess(kind, quality, evidence, layouts, failed=False, *, paired=None):
+def assess(kind, quality, evidence, layouts, failed=False, *, paired=None, reference_review_only=False):
     n = 1 if kind == "pan" else 2
+    checks = collect(kind, quality, evidence, layouts)
+    if reference_review_only:
+        for check in checks:
+            if check.id != "printed" and not (check.id == "face" and check.status == "FAIL"):
+                check.required = False
     assessment = decide(
-        collect(kind, quality, evidence, layouts),
+        checks,
         evidence.get("masked"),
-        failed or len(quality) != n or len(layouts) != n,
+        failed or len(quality) != n or (not reference_review_only and len(layouts) != n),
+        reference_review_only=reference_review_only,
     )
 
     assessment.comparison = (
         comparison_rows(evidence) if kind == "aadhaar" else pan_rows(evidence)
     )
+    if assessment.verdict == "PROCESSING_FAILED" and evidence.get("worker_issue"):
+        assessment.explanation = evidence["worker_issue"]
+    if kind == "aadhaar":
+        assessment.checks.append(
+            Check(
+                id="reference_pair",
+                stage=3,
+                required=paired is not None and not reference_review_only,
+                status="PASS" if paired is True else "FAIL" if paired is False else "UNAVAILABLE",
+                source="Enrolled originals",
+                measurement={},
+                explanation=(
+                    "Both sides match the same enrolled document." if paired is True else
+                    "Front and back match different enrolled documents." if paired is False else
+                    "A common enrollment could not be established for both sides."
+                ),
+                side="both",
+                action="Upload matching front and back images from the same document.",
+            )
+        )
+        if paired is False:
+            assessment.stages[2].status = "FAIL"
     local = [layout for layout in layouts if layout.get("mode") == "local_original"]
+    if reference_review_only:
+        assessment.local_reference = bool(local)
+        assessment.discard_reasons = build_discard_reasons(
+            [check for check in checks if check.stage not in (3, 12)],
+            assessment.comparison,
+            assessment.verdict,
+        )
+        return assessment
     if not local:
         assessment.discard_reasons = build_discard_reasons(
             assessment.checks, assessment.comparison, assessment.verdict, paired=paired
@@ -749,7 +956,8 @@ def assess(kind, quality, evidence, layouts, failed=False, *, paired=None):
             row.key, row.key.removesuffix("_other")
         )
         side = row.side or ("back" if key == "address" else "front")
-        layout = layouts[1 if side == "back" else 0]
+        layout_index = 1 if side == "back" else 0
+        layout = layouts[layout_index] if layout_index < len(layouts) else {}
         if layout.get("mode") != "local_original":
             continue
         relevant = [
@@ -770,7 +978,7 @@ def assess(kind, quality, evidence, layouts, failed=False, *, paired=None):
             c["key"] == "qr" for c in qr_layout.get("changes", [])
         )
         if row.outcome == "MATCH" and layout["exact"] and not qr_changed:
-            row.note = "Field verified"
+            row.note = "Printed and QR values agree"
         elif relevant and row.outcome == "MISMATCH":
             row.note = "Printed field altered"
         elif relevant:
@@ -790,23 +998,6 @@ def assess(kind, quality, evidence, layouts, failed=False, *, paired=None):
         if relevant and not row.region:
             row.region = relevant[0]["box"]
             row.side = side
-    if paired is not None:
-        assessment.checks.append(
-            Check(
-                id="reference_pair",
-                stage=3,
-                required=True,
-                status="PASS" if paired else "FAIL",
-                source="Enrolled originals",
-                measurement={},
-                explanation="Both sides belong to the same enrollment."
-                if paired
-                else "Sides belong to different enrollments.",
-                action="Upload the matching pair.",
-            )
-        )
-        if not paired:
-            assessment.stages[2].status = "FAIL"
     blur_failed = any(c.stage == 2 and c.status == "FAIL" for c in assessment.checks)
     if changes:
         assessment.verdict = "TAMPERED"
@@ -821,7 +1012,10 @@ def assess(kind, quality, evidence, layouts, failed=False, *, paired=None):
         assessment.verdict = "DISCREPANCY_DETECTED"
         assessment.rejected = True
         assessment.explanation = "Front and back match different enrolled documents."
-    elif blur_failed and assessment.verdict != "DISCREPANCY_DETECTED":
+    elif assessment.verdict == "PROCESSING_FAILED":
+        if len(local) == n and all(s["exact"] for s in local):
+            assessment.explanation += " Every submitted side matches its enrolled reference pixel for pixel."
+    elif blur_failed and assessment.verdict not in {"DISCREPANCY_DETECTED", "TAMPERED"}:
         blur_msg = next(
             c.explanation for c in assessment.checks if c.stage == 2 and c.status == "FAIL"
         )
@@ -831,16 +1025,19 @@ def assess(kind, quality, evidence, layouts, failed=False, *, paired=None):
         len(local) == n
         and all(s["exact"] for s in local)
         and (kind == "pan" or paired is True)
-        and assessment.verdict != "DISCREPANCY_DETECTED"
+        and assessment.verdict not in {"DISCREPANCY_DETECTED", "TAMPERED"}
     ):
         assessment.verdict = "REFERENCE_MATCH"
-        assessment.explanation = "All submitted pixels match the enrolled local original. This verifies the file against the demo library only. Issuer and portrait checks are reported separately."
+        assessment.explanation = (
+            "Both sides match the same enrolled original pixel for pixel."
+            if kind == "aadhaar" else "The submitted image matches the enrolled original pixel for pixel."
+        ) + " This result confirms agreement with the local reference. See the independent OCR, QR, issuer and portrait checks for their outcomes."
     elif (
         len(local) == n
         and not changes
         and all(s["exact"] or s.get("recompressed_or_shifted") for s in local)
         and (kind == "pan" or paired is True)
-        and assessment.verdict != "DISCREPANCY_DETECTED"
+        and assessment.verdict not in {"DISCREPANCY_DETECTED", "TAMPERED"}
     ):
         note = next(
             s["explanation"] for s in local if s.get("recompressed_or_shifted")
@@ -852,6 +1049,13 @@ def assess(kind, quality, evidence, layouts, failed=False, *, paired=None):
         assessment.explanation = (
             "A complete local reference match could not be established."
         )
+    elif assessment.verdict == "MANUAL_REVIEW":
+        review = [
+            f"{side.title()} · {layout['explanation']}" if layout.get("mode") == "local_original"
+            else f"{side.title()} · No reliable enrolled original was found."
+            for side, layout in zip(("front", "back"), layouts)
+        ]
+        assessment.explanation += " " + " ".join(review)
     assessment.altered_count = len(changes)
     qr_ok = any(c.id == "qr" and c.status == "PASS" for c in assessment.checks)
     face_ok = any(
@@ -882,9 +1086,10 @@ def assess(kind, quality, evidence, layouts, failed=False, *, paired=None):
     )
     if assessment.verdict in {"REFERENCE_MATCH", "TAMPERED"}:
         for check in assessment.checks:
-            check.required = check.id in {"file", "reference_pair"} or check.stage in (
-                3,
-                12,
+            check.required = (
+                check.id in {"file", "reference_pair"}
+                or check.stage in (3, 12)
+                or (check.id in {"standards", "face"} and check.status == "FAIL")
             )
             if (
                 not check.required
@@ -894,47 +1099,170 @@ def assess(kind, quality, evidence, layouts, failed=False, *, paired=None):
     return assessment
 
 
+def assessment_for_review(a):
+    """Re-evaluate unsupported historical flags without modifying saved snapshots."""
+    reasons = a.get("discard_reasons", [])
+    old_visual = (
+        not a.get("reference_review_only") and a.get("local_reference") and a["verdict"] == "TAMPERED"
+        or any(r["category"] in {"local_tampering", "pairing"} for r in reasons)
+    )
+    face_snapshot = next((c for c in a["checks"] if c["id"] == "face"), None)
+    old_portrait = any(
+        r["category"] == "portrait"
+        and (
+            r.get("code") != "PORTRAIT_MISMATCH"
+            or not _is_face_mismatch((face_snapshot or {}).get("measurement"))
+        )
+        for r in reasons
+    )
+    outdated_portrait = any(
+        c["id"] == "face"
+        and _is_face_mismatch(c.get("measurement"))
+        and (
+            c.get("status") != "FAIL"
+            or not c.get("required")
+            or "tampered" not in str(c.get("explanation", "")).lower()
+            or not any(r.get("code") == "PORTRAIT_MISMATCH" for r in reasons)
+        )
+        for c in a["checks"]
+    )
+    outdated_standards = any(
+        c["id"] == "standards"
+        and (
+            ("pan_format_ok" in c.get("measurement", {}) and not c.get("required"))
+            or (
+                c.get("status") == "FAIL"
+                and (
+                    _only_soft_char5_failed(c.get("measurement", {}))
+                    or "tampered" not in str(c.get("explanation", "")).lower()
+                    or not c.get("required")
+                )
+            )
+        )
+        for c in a["checks"]
+    )
+    if not old_visual and not old_portrait and not outdated_standards and not outdated_portrait:
+        return a
+
+    checks = [
+        Check.model_validate({"action": "Review the recorded evidence.", **c})
+        for c in a["checks"]
+    ]
+    rows = [Comparison.model_validate(row) for row in a.get("comparison", [])]
+    conflicts = [row for row in rows if row.outcome == "MISMATCH"]
+    if conflicts and not any(check.id == "printed" and check.status == "FAIL" for check in checks):
+        checks = [check for check in checks if check.id != "printed"]
+        labels = ", ".join(dict.fromkeys(row.label for row in conflicts))
+        checks.append(Check(
+            id="printed", stage=10, status="FAIL", required=True, source="Recorded OCR and QR",
+            measurement={row.key: row.outcome for row in conflicts},
+            explanation=f"Printed and QR values disagree for {labels}.",
+            action="Check the printed values and retry a linked scan.",
+        ))
+    for check in checks:
+        if check.id != "printed":
+            check.required = False
+        if check.id == "standards" and check.status == "FAIL":
+            if _only_soft_char5_failed(check.measurement):
+                missing_core = any(
+                    check.measurement.get(k) is None
+                    for k in ("pan_format_ok", "entity_type_valid", "dob_valid", "name_format_ok")
+                )
+                check.status = "UNCERTAIN" if missing_core else "PASS"
+                check.explanation = (
+                    (
+                        "Some required printed fields could not be read. "
+                        if missing_core
+                        else "All applicable printed format rules passed. "
+                    )
+                    + "These rules check document format."
+                    + SOFT_CHAR5_NOTE
+                )
+                check.action = "Inspect the original and confirm manually."
+            else:
+                if "tampered" not in check.explanation.lower():
+                    check.explanation += " Document is flagged as tampered because it did not pass the validity criteria."
+                if check.action in {
+                    "Inspect the original and confirm manually.",
+                    "Supplementary check for this local comparison.",
+                    "Review the recorded evidence.",
+                }:
+                    check.action = "Do not accept this submission. It failed the validity criteria and is flagged as tampered; inspect the original manually."
+        if old_visual and (check.stage == 12 or check.id == "reference_pair"):
+            check.status = "UNAVAILABLE"
+            check.region = None
+            check.measurement = {}
+            check.explanation = "Reupload to compare against a verified dataset reference."
+        if check.id == "face":
+            if _is_face_mismatch(check.measurement):
+                check.status = "FAIL"
+                check.required = True
+                check.explanation = (
+                    f"Card photograph does not match the embedded QR portrait "
+                    f"(cosine {float(check.measurement['combined']):.3f}). "
+                    "Document is flagged as tampered; inspect both portraits manually."
+                )
+                check.action = "Do not accept this submission. Card and QR portraits do not match; inspect the original manually."
+            elif check.status == "FAIL":
+                check.status = "UNCERTAIN"
+                check.explanation = "Compare the available portraits visually."
+    failed = a["verdict"] == "PROCESSING_FAILED"
+    result = decide(checks, a.get("masked_reference"), failed, reference_review_only=True)
+    for row in rows:
+        row.reference = None
+        row.note = None
+    reason_checks = []
+    for check in checks:
+        if check.stage in (3, 12):
+            continue
+        if check.id == "face" and (old_visual or a.get("reference_review_only")):
+            cleaned_face = {
+                k: v
+                for k, v in check.measurement.items()
+                if k not in {"original_face_match", "qr_original_face_match"}
+            }
+            reason_checks.append(check.model_copy(update={"measurement": cleaned_face}))
+        else:
+            reason_checks.append(check)
+    reasons = build_discard_reasons(reason_checks, rows, result.verdict)
+    projected = result.model_dump()
+    projected.update(
+        comparison=[row.model_dump() for row in rows],
+        discard_reasons=[reason.model_dump() for reason in reasons],
+        duration_ms=a.get("duration_ms"),
+        local_reference=a.get("local_reference", False) and not old_visual,
+        explanation=result.explanation,
+    )
+    return projected
+
+
 def clearance_blocked(readings):
-    """Only an explicit, complete matching rescan may resolve an earlier rejection."""
+    """Only an explicit matching rescan resolves a prior Aadhaar OCR–QR discrepancy."""
     blocked = {}
     roots = {}
-    local_blocks = {}
     for entry in readings:
         root = roots[entry["id"]] = roots.get(entry.get("retry"), entry["id"])
         a = entry["assessment"]
-        if a.get("local_reference") and a.get("rejected"):
-            keys=entry.get("_originals", [])
-            if any(c["id"]=="reference_pair" and c["status"]=="FAIL" for c in a["checks"]):
-                # Correcting a mixed pair must retain the originally submitted front.
-                keys=keys[:1]+[None] if keys else []
-            local_blocks.setdefault(root, keys)
-            continue
-        if a["verdict"] == "REFERENCE_MATCH" and root in local_blocks:
-            expected = local_blocks[root]
-            actual = entry.get("_originals", [])
-            if (
-                expected
-                and len(expected) == len(actual)
-                and all(x == y for x, y in zip(expected, actual) if x)
-            ):
-                del local_blocks[root]
         if entry["kind"] != "aadhaar":
             continue
         printed = next((c for c in a["checks"] if c["id"] == "printed"), {})
-        if a.get("rejected") or "MISMATCH" in printed.get("measurement", {}).values():
+        rows = a.get("comparison", [])
+        conflicts = [row for row in rows if row["outcome"] == "MISMATCH"]
+        if printed.get("status") == "FAIL" or "MISMATCH" in printed.get("measurement", {}).values() or conflicts:
             required = blocked.setdefault(root, set())
             required.update(
                 key.removesuffix("_other")
                 for key, value in printed.get("measurement", {}).items()
                 if value == "MISMATCH"
             )
-            for row in a.get("comparison", []):
-                if row["outcome"] == "MISMATCH" and row["basis"] in (
+            required.update(row["key"].removesuffix("_other") for row in conflicts)
+            for row in conflicts:
+                if row["basis"] in (
                     "All 12 digits, masked",
                     "Full date",
                 ):
                     required.add(row["basis"])
-        elif printed.get("status") == "PASS" and a["verdict"] in {
+        elif printed.get("status") == "PASS" and assessment_for_review(a)["verdict"] in {
             "MANUAL_REVIEW",
             "REFERENCE_MATCH",
             "CHECKS_PASSED",
@@ -949,4 +1277,4 @@ def clearance_blocked(readings):
             )
             if root in blocked and blocked[root] <= matched:
                 del blocked[root]
-    return bool(blocked or local_blocks)
+    return bool(blocked)

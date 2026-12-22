@@ -136,7 +136,7 @@ def test_verdict_missing_partial_and_untrusted_evidence():
     raw = dict(
         qr={"decoded": True, "format": "v2", "comparisons": {"name": "MATCH"}},
         fields={"name": {}},
-        face={"combined": 0.1, "status": "DIFFERENT_PERSON_LIKELY"},
+        face={"combined": 0.1, "status": "UNCERTAIN"},
     )
     a = assess("pan", q, raw, layout)
     checks = {c.id: c.status for c in a.checks}
@@ -151,6 +151,10 @@ def test_verdict_missing_partial_and_untrusted_evidence():
     assert assess("pan", q, raw, layout).verdict == "DISCREPANCY_DETECTED"
     raw["qr"]["format"] = "XML_QR"
     assert assess("pan", q, raw, layout).verdict == "MANUAL_REVIEW"
+    raw["face"] = {"combined": 0.1, "status": "DIFFERENT_PERSON_LIKELY"}
+    mismatch = assess("pan", q, raw, layout)
+    assert mismatch.verdict == "TAMPERED" and mismatch.rejected
+    assert next(c for c in mismatch.checks if c.id == "face").status == "FAIL"
 
 
 def test_job_replay_retry_redaction_version_retention(client, monkeypatch):
@@ -171,7 +175,9 @@ def test_job_replay_retry_redaction_version_retention(client, monkeypatch):
         and len(first["screenings"][0]["assessment"]["stages"]) == 13
     )
     assert "TEST_SECRET" not in str(first) and "data:image" not in str(first)
-    assert client.get(url + "/layers").json() and not client.get(url + "/layers").json()
+    layers = client.get(url + "/layers").json()
+    assert any(layer["id"] == "original_front" for layer in layers)
+    assert client.get(url + "/layers").json() == layers
 
     def fail(*a, **kw):
         raise RuntimeError("TEST_SECRET")
@@ -460,7 +466,7 @@ def test_aadhaar_rejected_job_history_and_private_comparison(client, monkeypatch
     response = client.get(url + "/preview")
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json()["values"] == data["review_values"]
-    assert not client.get(url + "/preview").json()["values"]
+    assert client.get(url + "/preview").json()["values"] == response.json()["values"]
 
 
 def test_only_matching_linked_retry_resolves_rejection():

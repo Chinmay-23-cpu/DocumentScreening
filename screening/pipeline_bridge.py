@@ -270,7 +270,7 @@ def run_precheck(
         if not raw:
             continue
         try:
-            image, _ext = transport.validate(raw, name)
+            image, extension = transport.validate(raw, name)
         except ValueError as exc:
             checks.append(
                 {
@@ -285,7 +285,16 @@ def run_precheck(
             )
             continue
         decoded[side] = image
-        checks.append(assess_image_prerequisites(image, side))
+        check = assess_image_prerequisites(image, side)
+        # Supply a display texture for formats that browsers do not
+        # consistently render. Screening continues to use the full input.
+        if extension in {".jp2", ".ppm", ".qoi", ".tga"}:
+            check["view"] = {
+                "src": _encode_jpeg_data_url(_resize_for_preview(image)),
+                "width": image.shape[1],
+                "height": image.shape[0],
+            }
+        checks.append(check)
     duplicate = (
         doc_type == "aadhaar"
         and "front" in decoded
@@ -476,14 +485,6 @@ def _call_ocr_http(front_bytes, front_name, back_bytes, back_name, doc_type=None
         return response.json()
 
 
-def _encode_ref_bytes(image: np.ndarray) -> bytes | None:
-    ok, buf = cv2.imencode(".png", image)
-    if ok and len(buf) <= MAX_UPLOAD_BYTES:
-        return buf.tobytes()
-    ok, buf = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
-    return buf.tobytes() if ok and len(buf) <= MAX_UPLOAD_BYTES else None
-
-
 def _call_ocr_subprocess(
     front_bytes,
     front_name,
@@ -550,52 +551,6 @@ _LAYER_LABELS = {
 }
 
 
-def add_reference_preview(matches, values, ocr, kind, front):
-    """Thumbnails travel exclusively in the live, single-use preview."""
-    front_match = matches[0] if matches else None
-    if front_match is not None:
-        h, w = front_match.aligned.shape[:2]
-        box = ocr.get("portrait_region")
-        if not box or box[2] - box[0] < 12 or box[3] - box[1] < 12:
-            box = (
-                [int(w * 0.08), int(h * 0.22), int(w * 0.30), int(h * 0.65)]
-                if kind == "aadhaar"
-                else [int(w * 0.035), int(h * 0.22), int(w * 0.24), int(h * 0.54)]
-            )
-        l, t, r, b = box
-        crop = front_match.aligned[max(t, 0) : b, max(l, 0) : r]
-        if crop.size:
-            portrait = values.setdefault("portrait", {"ocr": None, "qr": None})
-            if not portrait.get("reference"):
-                portrait["reference"] = _encode_jpeg_data_url(
-                    _resize_for_preview(crop, 180)
-                )
-            if not portrait.get("ocr"):
-                portrait["ocr"] = _encode_jpeg_data_url(
-                    _resize_for_preview(front[max(t, 0) : b, max(l, 0) : r], 180)
-                )
-    exact_sides = set()
-    if front_match is not None and front_match.exact:
-        exact_sides.add("front")
-    if len(matches) > 1 and matches[1] is not None and matches[1].exact:
-        exact_sides.add("back")
-    if exact_sides:
-        fields = ocr.get("fields") or {}
-        for key, pair in values.items():
-            if key == "portrait" or pair.get("reference") is not None:
-                continue
-            field_name = {
-                "pan": "pan_number",
-                "dob_or_doi": "dob",
-                "pincode": "address",
-            }.get(key, key.removesuffix("_other"))
-            side = (fields.get(field_name) or {}).get(
-                "side", "back" if key == "pincode" else "front"
-            )
-            if side in exact_sides and pair.get("ocr") is not None:
-                pair["reference"] = pair.get("ocr")
-
-
 def run_ocr_then_ssim(
     front_bytes,
     front_name,
@@ -607,15 +562,15 @@ def run_ocr_then_ssim(
     checkpoint=None,
 ):
     begin = time.monotonic()
-    hooks = dict(progress=progress, checkpoint=checkpoint) if progress else {}
+    hooks = {}
+    if progress:
+        hooks["progress"] = progress
+    if checkpoint:
+        hooks["checkpoint"] = checkpoint
     mark = progress or (lambda *_: None)
     inputs = front_bytes, front_name, back_bytes, back_name
     images = validate_pair(*inputs, doc_type)
     profiles = ["pan"] if doc_type == "pan" else ["aadhaar_front", "aadhaar_back"]
-    matches = [
-        reference_matcher.match(image, profile)
-        for image, profile in zip(images, profiles)
-    ]
     mark(2)
     blur = _build_blur_summary(images[0], images[1] if back_bytes else None)
     for q, image in zip(blur["images"], images):
@@ -625,80 +580,67 @@ def run_ocr_then_ssim(
     visual = []
     for side, image in zip(["front", "back"], images):
         for layer in build_processing_layers(image):
-            if not layer["id"].startswith("original") or not progress:
-                visual.append(dict(layer, side=side))
+            visual.append(dict(layer, side=side, width=image.shape[1], height=image.shape[0]))
     mark(6, [c for c in early if c.stage in (1, 2, 4)])
-
-    ref_kwargs: dict[str, Any] = {}
-    if progress and any(matches):
-        ref_front = (
-            _encode_ref_bytes(matches[0].aligned)
-            if matches[0] is not None and not matches[0].exact
-            else None
-        )
-        ref_back = (
-            _encode_ref_bytes(matches[1].aligned)
-            if len(matches) > 1 and matches[1] is not None and not matches[1].exact
-            else None
-        )
-        ref_flags = {
-            "front_matched": matches[0] is not None,
-            "front_exact": bool(matches[0] is not None and matches[0].exact),
-            "back_matched": len(matches) > 1 and matches[1] is not None,
-            "back_exact": bool(len(matches) > 1 and matches[1] is not None and matches[1].exact),
-        }
-        ref_kwargs = {
-            "ref_front": ref_front,
-            "ref_back": ref_back,
-            "ref_flags": ref_flags,
-        }
 
     started = time.monotonic()
     failed = False
     try:
-        ocr, source = run_ocr_stage(*inputs, doc_type=doc_type, **ref_kwargs, **hooks)
+        ocr, source = run_ocr_stage(*inputs, doc_type=doc_type, **hooks)
     except ValueError:
         if not progress:
             raise
         ocr, source = {"sides": {"front": "UNCONFIRMED"}}, "worker"
-    except (RuntimeError, TimeoutError):
+    except (RuntimeError, TimeoutError) as exc:
         if not progress:
             raise
-        failed = OCR_VENV_PYTHON.is_file()
-        ocr, source = {}, "unavailable"
+        failed = bool(os.getenv("OCR_MODULE_URL")) or OCR_VENV_PYTHON.is_file()
+        ocr = {"worker_issue": (
+            "The OCR worker exceeded its processing time limit."
+            if isinstance(exc, TimeoutError) else
+            "The OCR worker stopped without a usable response." if failed else
+            "The local OCR worker environment is unavailable."
+        )}
+        source = "unavailable"
     if doc_type == "pan" and ocr.get("doc_type") == "AADHAAR":
         if not progress:
             raise ValueError("Detected Aadhaar. Choose both sides.")
         ocr = {"sides": {"front": "AADHAAR"}}
     review_values = ocr.pop("review_values", {})
-    if progress and any(matches):
-        add_reference_preview(matches, review_values, ocr, doc_type, images[0])
     stage1 = dict(
         source=source,
         duration_ms=round(1000 * (time.monotonic() - started), 1),
         blur_check=blur,
     )
     mark(
-        3,
+        12,
         [
             c
             for c in collect(doc_type, blur["images"], ocr, [])
             if c.stage not in (3, 12, 13)
         ],
     )
-    layouts = []
-    for side, image in zip(["front", "back"], images):
-        selected = matches[len(layouts)]
-        if selected:
-            mark(12)
-            layout, views = tamper_detection.analyze(
-                image, profiles[len(layouts)], selected, ocr, preview=bool(progress)
-            )
-        else:
-            profile = "pan" if doc_type == "pan" else "aadhaar_" + side
-            layout, views = inspect_layout(
-                image, profile, PROFILE_DIR, progress if progress else None
-            )
+    layouts, matches = [], []
+    for side, image, profile, raw in zip(("front", "back"), images, profiles, (front_bytes, back_bytes)):
+        if checkpoint:
+            checkpoint()
+        selected = None
+        try:
+            selected = reference_matcher.match_judge_image(image, raw, profile)
+            if selected:
+                layout, views = tamper_detection.analyze(
+                    image, profile, selected, ocr, preview=bool(progress), advisory=True
+                )
+            elif progress is None:
+                layout, views = inspect_layout(image, profile, PROFILE_DIR)
+            else:
+                layout = {"status": "UNAVAILABLE", "explanation": "No verified dataset reference and alignment were available for this image."}
+                views = {}
+        except (ValueError, RuntimeError, OSError, cv2.error):
+            selected = None
+            layout = {"status": "UNAVAILABLE", "explanation": "The judge reference comparison could not finish."}
+            views = {}
+        matches.append(selected)
         layouts.append(layout)
         for key, view in views.items():
             visual.append(
@@ -713,9 +655,13 @@ def run_ocr_then_ssim(
     paired = (
         matches[0].original.group == matches[1].original.group
         if len(matches) == 2 and all(matches)
+        and matches[0].original.group[0] == matches[1].original.group[0]
         else None
     )
-    assessment = assess(doc_type, blur["images"], ocr, layouts, failed, paired=paired)
+    assessment = assess(
+        doc_type, blur["images"], ocr, layouts, failed,
+        paired=paired, reference_review_only=True,
+    )
     assessment.duration_ms = round((time.monotonic() - begin) * 1000)
     private = (
         {"_originals": [m.original.key if m else None for m in matches]}

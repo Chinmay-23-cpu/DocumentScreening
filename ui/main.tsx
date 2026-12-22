@@ -187,12 +187,12 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
   const processing=busy==="Screening document…";
   const descriptions: Record<string,string> = {
     History: "Browse your screening cases and recorded reviews.",
-    Flagged: "Cases with detected changes, unresolved discrepancies or escalations.",
+    Flagged: "Cases with OCR and QR field mismatches or reviewer escalations.",
     "Review pending": "Uploads, active checks and cases that need a rescan or further action."
   };
   function navigate(hash: string) {
     setNavOpen(false);
-    if (!hash && !route && current) {
+    if (!hash && !route) {
       setCurrent(null);setReset(x=>x+1);
       setError("");
       history.replaceState(null,"",location.pathname);
@@ -218,7 +218,7 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
       <header ref={heading} className={"workspace-header"+(processing?" processing-header":"")}>
         <div><h1>{tr(list || evidenceId?section:processing?"Document Processing & AI Verification":"Document Intake & Verification")}</h1>
           {!processing&&!evidenceId&&(list||!current)&&<p>{tr(list?descriptions[section]:"Select a document to inspect locally.")}</p>}</div>
-        <div className="work-actions"><Preferences/>{list?<Button icon="add" disabled={!!busy} onClick={()=>void run(async()=>{const c=await api<Case>("/cases","POST",{});location.hash=c.id;})}>{tr("New case")}</Button>:
+        <div className="work-actions"><Preferences/>{!processing&&<Button icon="cloudUp" disabled={!!busy} onClick={()=>navigate("")}>{tr("Upload")}</Button>}{list?<Button icon="add" disabled={!!busy} onClick={()=>void run(async()=>{const c=await api<Case>("/cases","POST",{});location.hash=c.id;})}>{tr("New case")}</Button>:
           processing&&<span className="engine-status secure" role="status"><i/>{tr("Secure mode active")}</span>}</div>
       </header>
       {error&&<Notice message={error}/>}
@@ -226,7 +226,7 @@ function WorkspacePage({route,user,signOut}: {route: string; user: User; signOut
       <div role="status" className="sr-only">{tr(busy)}</div>
       {list?<>
     <section className="panel"><div className="panel-head"><h2>{tr(section==="History"?"Screening cases":section+" cases")}</h2><label className="search"><Icon n="search" size={16}/><input aria-label={tr("Search cases")} placeholder={tr("Case, document or result")} value={filter} onChange={e=>{setPage(0);setFilter(e.target.value)}}/></label></div>
-    {!ready&&!error?<Skeleton view="list"/>:shown.length?<div className="scroll"><table><thead><tr><th>{tr("Case ID")}</th><th>Document</th><th>Last check</th><th>Verdict</th><th>Findings</th><th>{tr("Status")}</th><th>Attempts</th><th>Actions</th></tr></thead><tbody>{shown.slice(0,12).map(c=>{const verdictLabel=c.auto_decision==="VALID"?"Valid":c.auto_decision==="TAMPERED"?"Tampered":c.auto_decision==="REUPLOAD"?"Reupload required":c.verdict==="REFERENCE_MATCH"?"Valid":c.verdict==="DISCREPANCY_DETECTED"?"Tampered":c.verdict==="REUPLOAD_REQUIRED"?"Reupload required":c.verdict==="MANUAL_REVIEW"?"Inconclusive":c.verdict?readable(c.verdict):"—";return <tr key={c.id}><td><a className="link case-id case-log-link" href={"#evidence/"+encodeURIComponent(c.id)} target="_blank" rel="noopener noreferrer" title={tr("Open case evidence in a new tab")}>{shortId(c.id)}</a></td><td>{c.kind?.toUpperCase()||"—"}<small>{c.masked_reference||c.basis||""}</small></td>
+    {!ready&&!error?<Skeleton view="list"/>:shown.length?<div className="scroll"><table><thead><tr><th>{tr("Case ID")}</th><th>Document</th><th>Last check</th><th>Verdict</th><th>Findings</th><th>{tr("Status")}</th><th>Attempts</th><th>Actions</th></tr></thead><tbody>{shown.slice(0,12).map(c=>{const verdictLabel=c.verdict==="REFERENCE_MATCH"?"Local match":c.verdict==="DISCREPANCY_DETECTED"?"Rejected":c.verdict?readable(c.verdict):"—";return <tr key={c.id}><td><a className="link case-id case-log-link" href={"#evidence/"+encodeURIComponent(c.id)} target="_blank" rel="noopener noreferrer" title={tr("Open case evidence in a new tab")}>{shortId(c.id)}</a></td><td>{c.kind?.toUpperCase()||"—"}<small>{c.masked_reference||c.basis||""}</small></td>
 <td>{date(c.checked_at||c.created_at)}<small>{c.duration_ms!=null?(c.duration_ms/1000).toFixed(1)+" s":""}</small></td>
 <td>{c.verdict?<><Badge value={verdictLabel}/>{c.primary_discard_reason&&<small className="queue-reason">{c.primary_discard_reason}</small>}</>:"—"}</td>
 <td>{c.verdict?c.findings_count??0:"—"}</td><td><Badge value={c.status}/></td><td>v{c.version}<small>{c.attempts?c.attempts+" attempt"+(c.attempts===1?"":"s"):""}{c.rescan_resolved?" · Resolved":""}</small></td>
@@ -259,7 +259,7 @@ function CaseView({c,setCase,run,busy}:{c:Case;setCase:(c:Case)=>void;run:Runner
   {!!c.screenings?.length&&<div className="external-review">
     {c.clearance_blocked&&<p className="conflict-count">{tr("Document rejected. Clearance requires a matching rescan.")}</p>}
     {[...c.screenings].reverse().map((r,idx)=><details className="surface" key={r.id} open={idx===0}><summary>{idx===0?"Latest · ":"Prior attempt · "}{r.kind.toUpperCase()} · {r.assessment.masked_reference||"No ID"} · {r.assessment.verdict==="TAMPERED"?"Tampered":r.assessment.verdict==="REFERENCE_MATCH"?"Verified locally":r.assessment.rejected?tr("Rejected"):readable(r.assessment.verdict)} · v{r.version} · {date(r.at)}</summary>
-      <PipelineView reading={r} caseId={c.id} caseVersion={r.version} caseStatus={c.status}/><a className="link" target="_blank" rel="noreferrer" href={"/api"+path(c)+"/report?version="+r.version}>Report for v{r.version}</a></details>)}
+      <PipelineView reading={r} caseId={c.id} caseVersion={r.version} caseStatus={idx === 0 ? c.status : undefined}/><a className="link" target="_blank" rel="noreferrer" href={"/api"+path(c)+"/report?version="+r.version}>Report for v{r.version}</a></details>)}
     <form className="surface review-notes" onSubmit={e=>{e.preventDefault();const reason=new FormData(e.currentTarget).get("note");e.currentTarget.reset();mutate(()=>api<Case>(path(c)+"/notes","POST",{version:c.version,reason}),"Saving note…")}}>
       <h2>Reviewer notes</h2>{c.notes?.map((n,i)=><p key={i}>{n.actor} · {date(n.at)} · {n.text}</p>)}
       <textarea name="note" minLength={3} maxLength={400} required aria-label="Review note" placeholder="Keep personal information out of notes."/>

@@ -233,6 +233,18 @@ def _run_aadhaar_side_ocr(
     return doc_type, fields, validation, warnings
 
 
+def _compare_aadhaar_portraits(front, qr_photo, debug_qr):
+    try:
+        face = compare_faces(front, qr_photo, debug_qr=debug_qr)
+    except Exception as exc:
+        logger.warning("Aadhaar portrait comparison unavailable: %s", type(exc).__name__)
+        face = {"abstention_reason": "FACE_COMPARE_ERROR"}
+    if qr_photo is not None and qr_photo.size:
+        height, width = qr_photo.shape[:2]
+        face.setdefault("qr_size", [width, height])
+    return face
+
+
 def _verify_aadhaar_images(
     front_image: np.ndarray,
     back_image: np.ndarray | None,
@@ -267,12 +279,7 @@ def _verify_aadhaar_images(
             if raw_qr is not None and qr_format == "SECURE_QR"
             else None
         )
-        photo_target = (
-            back_image
-            if qr_source == "front" and back_image is not None
-            else front_image
-        )
-        return {
+        output = {
             "ocr": None,
             "qr": _safe_qr_summary(qr_fields),
             "validation": {},
@@ -290,9 +297,12 @@ def _verify_aadhaar_images(
                 "fields": {},
                 "mismatched_fields": [],
             },
-            "photo_match": compare_faces(photo_target, qr_photo, debug_qr=debug_qr),
+            "photo_match": _compare_aadhaar_portraits(front_image, qr_photo, debug_qr),
             "warnings": ["OCR_BACKEND_UNAVAILABLE"],
         }
+        if return_internal:
+            output["_qr_photo_bgr"] = qr_photo
+        return output
 
     back_type, back_fields, back_val, back_warn = (
         back_result if back_result is not None else (None, None, None, [])
@@ -352,9 +362,8 @@ def _verify_aadhaar_images(
         )
 
     # The name can be read from the reverse, but the portrait is on the front.
-    card_photo_source = front_image
     stage(11)
-    photo_match = compare_faces(card_photo_source, qr_photo, debug_qr=debug_qr)
+    photo_match = _compare_aadhaar_portraits(front_image, qr_photo, debug_qr)
 
     match_dict = qr_match.model_dump()
     match_dict["qr_source"] = qr_source

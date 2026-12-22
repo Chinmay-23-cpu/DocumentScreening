@@ -276,7 +276,420 @@ def test_report_includes_metrics_portrait_and_finding_cards():
     assert "60 × 60 px" in html
     assert "112 × 112 px" in html
     assert "0.8533" in html
-    assert "Printed field altered" in html
-    assert "OCR &amp; QR consistency" in html
-    assert "stroke-dasharray" in html
-    assert "#1" in html
+    assert "Earlier visual warnings were excluded" in html
+    assert "Printed and QR values disagree for Date of birth." in html
+    assert "Printed field altered" not in html
+
+
+def test_enrolled_aadhaar_pairs_use_identity_independent_of_profile_order(monkeypatch):
+    from screening import reference_enrollment, reference_matcher
+
+    frame = np.zeros((60, 96, 3), dtype=np.uint8)
+    enrolled = {
+        "aadhaar_front": [(frame, "A", "front-A"), (frame, "B", "front-B")],
+        "aadhaar_back": [(frame, "B", "back-B"), (frame, "A", "back-A")],
+    }
+    monkeypatch.setattr(reference_enrollment, "load_enrolled_images", enrolled.get)
+    reference_matcher.library.cache_clear()
+    try:
+        front, _ = reference_matcher.library("aadhaar_front")
+        mixed, matching = reference_matcher.library("aadhaar_back")
+        assert front.group == matching.group
+        assert front.group != mixed.group
+    finally:
+        reference_matcher.library.cache_clear()
+
+
+def test_exact_match_cannot_replace_processing_failure():
+    assessment = assess(
+        "pan",
+        [_sharp_quality()],
+        {"worker_issue": "The OCR worker exceeded its processing time limit."},
+        [{
+            "mode": "local_original",
+            "status": "PASS",
+            "exact": True,
+            "changes": [],
+            "explanation": "Every decoded pixel matches the enrolled original.",
+        }],
+        failed=True,
+    )
+    assert assessment.verdict == "PROCESSING_FAILED"
+    assert assessment.auto_decision == "INCONCLUSIVE"
+    assert "processing time limit" in assessment.explanation
+    assert "pixel for pixel" in assessment.explanation
+    assert assessment.stages[-1].status == "FAIL"
+
+
+def test_precheck_provides_browser_texture_for_ppm():
+    from screening.pipeline_bridge import run_precheck
+
+    frame = np.random.default_rng(7).integers(0, 256, (400, 640, 3), dtype=np.uint8)
+    encoded, ppm = cv2.imencode(".ppm", frame)
+    assert encoded
+    result = run_precheck(ppm.tobytes(), "card.ppm")
+    view = result["checks"][0]["view"]
+    assert (view["width"], view["height"]) == (640, 400)
+    assert view["src"].startswith("data:image/jpeg;base64,")
+
+
+def test_ocr_qr_verdict_does_not_use_dataset_structure_or_pairing():
+    quality = [_sharp_quality(), _sharp_quality("back")]
+    layout = {"mode": "local_original", "status": "FAIL", "exact": False,
+              "changes": [{"key": "dob"}], "explanation": "Judge visual difference."}
+    result = assess("aadhaar", quality, {}, [layout, layout],
+                    paired=False, reference_review_only=True)
+    assert result.verdict == "VERIFICATION_UNAVAILABLE"
+    assert not result.rejected
+    assert next(c for c in result.checks if c.id == "reference_pair").status == "FAIL"
+    assert not any(c.required for c in result.checks if c.stage in (3, 12))
+    assert not any(reason.category in {"pairing", "local_tampering"} for reason in result.discard_reasons)
+
+
+def test_widespread_judge_residuals_do_not_name_altered_fields():
+    ref = np.full((240, 360, 3), 115, dtype=np.uint8)
+    upload = ref.copy()
+    upload[:120, :180] = 220
+    upload[120:, 180:] = 20
+    original = Original(ref, ref, ("dataset", "test"), "digest")
+    match = Match(original, ref, 0, False, 0.7)
+    result, _ = analyze(upload, "aadhaar_front", match, {}, preview=False, advisory=True)
+    assert result["widespread_differences"]
+    assert result["changes"] == []
+    assert result["status"] == "UNCERTAIN"
+
+
+def test_low_portrait_score_is_not_a_discard_reason():
+    evidence = {"face": {"status": "DIFFERENT_PERSON_LIKELY", "combined": 0.151,
+                        "calibrated": True, "quality_flags": ["LOW_QR_QUALITY"]}}
+    result = assess("pan", [_sharp_quality()], evidence, [], reference_review_only=True)
+    assert not result.rejected
+    assert result.auto_decision != "TAMPERED"
+    assert not any(reason.category == "portrait" for reason in result.discard_reasons)
+
+
+def test_judge_does_not_guess_reference_for_unlinked_image(tmp_path, monkeypatch):
+    import csv
+
+    from screening import reference_matcher
+
+    profile = "pan"
+    folder = tmp_path / profile
+    (folder / "reference").mkdir(parents=True)
+    original = np.full((90, 150, 3), 220, dtype=np.uint8)
+    cv2.rectangle(original, (20, 15), (128, 73), (10, 10, 10), 2)
+    linked = original.copy()
+    linked[32:40, 52:64] = 25
+    unknown = original.copy()
+    unknown[42:50, 52:64] = 25
+    cv2.imwrite(str(folder / "reference" / "original.png"), original)
+    linked_path = folder / "linked.png"
+    cv2.imwrite(str(linked_path), linked)
+    with (tmp_path / "manifest.csv").open("w", newline="") as f:
+        row = {
+            "document": profile, "filename_person": "fixture", "reference_person": "fixture",
+            "image_path": "pan/linked.png", "reference_path": "pan/reference/original.png",
+            "reference_rotation_degrees": 0,
+        }
+        writer = csv.DictWriter(f, fieldnames=row.keys())
+        writer.writeheader()
+        writer.writerow(row)
+    monkeypatch.setattr(reference_matcher, "ROOT", tmp_path)
+    reference_matcher.library.cache_clear()
+    reference_matcher._dataset_links.cache_clear()
+    try:
+        assert reference_matcher.match_judge_image(linked, linked_path.read_bytes(), profile)
+        assert reference_matcher.match_judge_image(unknown, cv2.imencode(".png", unknown)[1].tobytes(), profile) is None
+    finally:
+        reference_matcher.library.cache_clear()
+        reference_matcher._dataset_links.cache_clear()
+
+
+def _pan_validation_evidence(*, char5_ok: bool = True, **overrides):
+    validation = {
+        "pan_format_ok": True,
+        "entity_type": "P",
+        "entity_type_valid": True,
+        "pan_char5_matches_name": char5_ok,
+        "dob_valid": True,
+        "name_format_ok": True,
+        "parent_name_format_ok": True,
+        "father_name_format_ok": True,
+    }
+    validation.update(overrides)
+    return {
+        "sides": {"front": "PAN"},
+        "fields": {
+            "name": {"confidence": 0.99, "side": "front"},
+            "dob": {"confidence": 0.99, "side": "front"},
+            "pan_number": {"confidence": 0.99, "side": "front"},
+            "parent_name": {"confidence": 0.99, "side": "front"},
+        },
+        "validation": validation,
+        "qr": {"decoded": False, "result": "QR_DECODE_FAILED", "comparisons": {}},
+    }
+
+
+def test_pan_char5_mismatch_alone_is_not_a_false_flag():
+    evidence = _pan_validation_evidence(char5_ok=False)
+    result = assess("pan", [_sharp_quality()], evidence, [], reference_review_only=True)
+    standards = next(c for c in result.checks if c.id == "standards")
+    assert standards.status == "PASS"
+    assert standards.required is True
+    assert standards.measurement["pan_char5_matches_name"] is False
+    assert "soft signal only" in standards.explanation.lower()
+    assert result.verdict == "MANUAL_REVIEW"
+    assert result.rejected is False
+    assert result.auto_decision != "TAMPERED"
+    assert not any(r.code == "STANDARDS_INVALID" for r in result.discard_reasons)
+
+    # With matching QR, a soft char5 mismatch still passes overall (matches genuine PP3R.jpg).
+    matched_ev = {
+        **evidence,
+        "qr": {
+            "decoded": True,
+            "format": "v2",
+            "verified": True,
+            "comparisons": {"pan": "MATCH", "name": "MATCH", "parent_name": "MATCH", "dob_or_doi": "MATCH"},
+        },
+    }
+    matched_res = assess("pan", [_sharp_quality()], matched_ev, [], reference_review_only=True)
+    assert matched_res.verdict == "CHECKS_PASSED"
+    assert matched_res.auto_decision == "VALID"
+    assert matched_res.rejected is False
+
+
+def test_failed_pan_validity_criteria_flagged_as_tampered():
+    from screening.case_status import status_for
+    from screening.report import report as render_report
+
+    evidence = _pan_validation_evidence(char5_ok=False, pan_format_ok=False)
+    for review_only in (True, False):
+        layouts = [] if review_only else [{"status": "UNCERTAIN", "explanation": "No enrolled original."}]
+        result = assess("pan", [_sharp_quality()], evidence, layouts, reference_review_only=review_only)
+        standards = next(c for c in result.checks if c.id == "standards")
+        assert result.verdict == "TAMPERED"
+        assert result.rejected is True
+        assert result.auto_decision == "TAMPERED"
+        assert "pixel tampering" not in (result.auto_decision_reason or "").lower()
+        assert standards.status == "FAIL"
+        assert standards.required is True
+        assert "tampered" in standards.explanation.lower()
+        assert "tampered" in standards.action.lower()
+        assert "tampered" in result.explanation.lower()
+        assert any(
+            r.code == "STANDARDS_INVALID"
+            and r.category == "standards"
+            and r.severity == "high"
+            and "tampered" in r.message.lower()
+            for r in result.discard_reasons
+        )
+
+        case = {
+            "id": "C-PAN-TAMPER",
+            "version": 2,
+            "created_at": "2026-12-22T00:00:00+00:00",
+            "status": "Open",
+            "documents": [],
+            "decisions": [],
+            "screenings": [
+                {
+                    "id": "s1",
+                    "kind": "pan",
+                    "at": "2026-12-22T00:00:00+00:00",
+                    "actor": "reviewer",
+                    "version": 2,
+                    "assessment": result.model_dump(),
+                }
+            ],
+        }
+        assert status_for(case) == "Flagged"
+        html = render_report(case, [])
+        assert "Tampered document" in html
+        assert "STANDARDS INVALID" in html
+
+
+def test_failed_aadhaar_validity_and_local_reference_keep_tampered():
+    aadhaar_ev = {
+        "sides": {"front": "FRONT", "back": "BACK"},
+        "fields": {
+            "name": {"confidence": 0.99, "side": "front"},
+            "dob": {"confidence": 0.99, "side": "front"},
+            "gender": {"confidence": 0.99, "side": "front"},
+            "last4": {"confidence": 0.99, "side": "front"},
+        },
+        "validation": {
+            "masked": False,
+            "uid_format_ok": True,
+            "gender_valid": True,
+            "dob_valid": True,
+            "uid_verhoeff_ok": False,
+            "uid_first_digit_ok": True,
+        },
+        "qr": {"decoded": False, "result": "QR_DECODE_FAILED", "comparisons": {}},
+    }
+    aadhaar_result = assess("aadhaar", [_sharp_quality(), _sharp_quality("back")], aadhaar_ev, [], reference_review_only=True)
+    assert aadhaar_result.verdict == "TAMPERED"
+    assert aadhaar_result.rejected is True
+    assert aadhaar_result.auto_decision == "TAMPERED"
+    assert next(c for c in aadhaar_result.checks if c.id == "standards").required is True
+
+    exact_layout = [{
+        "mode": "local_original",
+        "status": "PASS",
+        "exact": True,
+        "changes": [],
+        "explanation": "Every decoded pixel matches the enrolled original.",
+    }]
+    pan_local = assess("pan", [_sharp_quality()], _pan_validation_evidence(entity_type_valid=False), exact_layout)
+    assert pan_local.verdict == "TAMPERED"
+    assert pan_local.rejected is True
+    assert pan_local.auto_decision == "TAMPERED"
+    assert next(c for c in pan_local.checks if c.id == "standards").required is True
+
+
+def test_legacy_standards_snapshots_clear_soft_char5_and_flag_real_failures():
+    from screening.assessment import assessment_for_review
+
+    soft_legacy = assess("pan", [_sharp_quality()], _pan_validation_evidence(char5_ok=False), [], reference_review_only=True).model_dump()
+    soft_legacy["verdict"] = "TAMPERED"
+    soft_legacy["rejected"] = True
+    soft_legacy["auto_decision"] = "TAMPERED"
+    for check in soft_legacy["checks"]:
+        if check["id"] == "standards":
+            check["status"] = "FAIL"
+            check["required"] = False
+            check["explanation"] = "Failed format rules include PAN fifth letter and surname initial. These rules check document format."
+            check["action"] = "Inspect the original and confirm manually."
+
+    cleared = assessment_for_review(soft_legacy)
+    soft_std = next(c for c in cleared["checks"] if c["id"] == "standards")
+    assert cleared["verdict"] == "MANUAL_REVIEW"
+    assert cleared["rejected"] is False
+    assert cleared["auto_decision"] != "TAMPERED"
+    assert soft_std["status"] == "PASS"
+    assert soft_std["required"] is True
+    assert "soft signal only" in soft_std["explanation"].lower()
+    assert not any(r["code"] == "STANDARDS_INVALID" for r in cleared["discard_reasons"])
+
+    hard_legacy = assess("pan", [_sharp_quality()], _pan_validation_evidence(dob_valid=False), [], reference_review_only=True).model_dump()
+    hard_legacy["verdict"] = "MANUAL_REVIEW"
+    hard_legacy["rejected"] = False
+    hard_legacy["auto_decision"] = "INCONCLUSIVE"
+    hard_legacy["discard_reasons"] = []
+    for check in hard_legacy["checks"]:
+        if check["id"] == "standards":
+            check["required"] = False
+            check["explanation"] = "Failed format rules include birth or incorporation date. These rules check document format."
+            check["action"] = "Inspect the original and confirm manually."
+
+    projected = assessment_for_review(hard_legacy)
+    hard_std = next(c for c in projected["checks"] if c["id"] == "standards")
+    assert projected["verdict"] == "TAMPERED"
+    assert projected["rejected"] is True
+    assert projected["auto_decision"] == "TAMPERED"
+    assert hard_std["required"] is True
+    assert "tampered" in hard_std["explanation"].lower()
+    assert "tampered" in hard_std["action"].lower()
+    assert any(r["code"] == "STANDARDS_INVALID" and "tampered" in r["message"].lower() for r in projected["discard_reasons"])
+
+
+def test_portrait_mismatch_flags_matching_ocr_qr_as_tampered():
+    from screening.assessment import assessment_for_review
+    from screening.case_status import status_for, summary
+    from screening.report import report as render_report
+
+    base_ev = {
+        **_pan_validation_evidence(),
+        "qr": {
+            "decoded": True,
+            "format": "v2",
+            "verified": True,
+            "comparisons": {
+                "pan": "MATCH",
+                "name": "MATCH",
+                "parent_name": "MATCH",
+                "dob_or_doi": "MATCH",
+            },
+        },
+        "face": {
+            "calibrated": False,
+            "combined": 0.1061,
+            "status": "DIFFERENT_PERSON_LIKELY",
+            "quality_flags": ["ADAFACE_UNAVAILABLE"],
+            "qr_size": [96, 120],
+            "aligned_size": 112,
+        },
+    }
+    res = assess("pan", [_sharp_quality()], base_ev, [], reference_review_only=True)
+    face = next(c for c in res.checks if c.id == "face")
+    assert res.verdict == "TAMPERED"
+    assert res.rejected is True
+    assert res.auto_decision == "TAMPERED"
+    assert face.status == "FAIL"
+    assert face.required is True
+    assert res.stages[10].status == "FAIL"
+    assert res.stages[12].status == "FAIL"
+    assert any(r.code == "PORTRAIT_MISMATCH" and r.category == "portrait" for r in res.discard_reasons)
+
+    case = {
+        "id": "C-FACE-SWAP",
+        "version": 2,
+        "created_at": "2026-12-22T00:00:00+00:00",
+        "status": "Open",
+        "documents": [],
+        "decisions": [],
+        "screenings": [
+            {
+                "id": "s1",
+                "kind": "pan",
+                "at": "2026-12-22T00:00:00+00:00",
+                "actor": "reviewer",
+                "version": 2,
+                "assessment": res.model_dump(),
+            }
+        ],
+    }
+    assert status_for(case) == "Flagged"
+    assert summary(case)["findings_count"] == 1
+    html = render_report(case, [])
+    assert "Tampered document" in html
+    assert "PORTRAIT MISMATCH" in html
+    assert "DIFFERENT PERSON LIKELY" in html
+
+    # Uncalibrated matching portraits must not regress to MANUAL_REVIEW in reference_review_only mode.
+    same_ev = {
+        **base_ev,
+        "face": {
+            "calibrated": False,
+            "combined": 0.72,
+            "status": "SAME_PERSON_LIKELY",
+            "quality_flags": [],
+        },
+    }
+    same_res = assess("pan", [_sharp_quality()], same_ev, [], reference_review_only=True)
+    assert same_res.verdict == "CHECKS_PASSED"
+    assert same_res.rejected is False
+
+    # Previously saved CHECKS_PASSED snapshot with DIFFERENT_PERSON_LIKELY is upgraded on review.
+    legacy = same_res.model_dump()
+    legacy["discard_reasons"] = []
+    for c in legacy["checks"]:
+        if c["id"] == "face":
+            c["status"] = "UNCERTAIN"
+            c["required"] = False
+            c["explanation"] = "Face similarity is supporting evidence. Compare the portraits visually if the result is inconclusive."
+            c["measurement"] = {
+                "calibrated": False,
+                "combined": 0.1061,
+                "status": "DIFFERENT_PERSON_LIKELY",
+                "quality_flags": [],
+            }
+    projected = assessment_for_review(legacy)
+    assert projected["verdict"] == "TAMPERED"
+    assert projected["rejected"] is True
+    assert projected["auto_decision"] == "TAMPERED"
+    assert any(r["code"] == "PORTRAIT_MISMATCH" for r in projected["discard_reasons"])
+    proj_face = next(c for c in projected["checks"] if c["id"] == "face")
+    assert proj_face["status"] == "FAIL"
+    assert proj_face["required"] is True

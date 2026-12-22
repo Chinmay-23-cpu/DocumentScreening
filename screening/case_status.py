@@ -1,13 +1,13 @@
 """Derive queues from current readings without erasing prior attempts."""
 
-from .assessment import clearance_blocked
+from .assessment import assessment_for_review, clearance_blocked
 
 
 def active(readings):
     roots, latest = {}, {}
     for item in readings:
         root = roots[item["id"]] = roots.get(item.get("retry"), item["id"])
-        latest[root] = item
+        latest[root] = {**item, "assessment": assessment_for_review(item["assessment"])}
     return list(latest.values())
 
 
@@ -41,16 +41,26 @@ def status_for(case, running=False):
 
 
 def _findings_count(assessment):
+    if assessment.get("reference_review_only"):
+        return (
+            sum(row.get("outcome") == "MISMATCH" for row in assessment.get("comparison", []))
+            + sum(c["id"] == "face" and c["status"] == "FAIL" for c in assessment.get("checks", []))
+        )
+    pair_failures = sum(
+        c["id"] == "reference_pair" and c["status"] == "FAIL"
+        for c in assessment["checks"]
+    )
     changes = sum(
         len(c["measurement"].get("changes", []))
         for c in assessment["checks"]
         if c["stage"] == 12
     )
     if changes:
-        return changes
-    return sum(
+        return pair_failures + changes
+    comparisons = sum(
         1 for row in assessment.get("comparison", []) if row.get("outcome") == "MISMATCH"
     )
+    return pair_failures + comparisons
 
 
 def summary(case, running=False):
@@ -72,9 +82,9 @@ def summary(case, running=False):
     )
     if readings:
         last = readings[-1]
-        a = last["assessment"]
+        a = assessment_for_review(last["assessment"])
         reasons = a.get("discard_reasons") or []
-        primary_reason = reasons[0].get("message") if reasons else None
+        primary_reason = reasons[0].get("message") if reasons else a.get("explanation")
         row.update(
             kind=last["kind"],
             verdict=a["verdict"],
@@ -84,6 +94,9 @@ def summary(case, running=False):
             duration_ms=a.get("duration_ms"),
             findings_count=_findings_count(a),
             primary_discard_reason=primary_reason,
-            basis="Local reference" if a.get("local_reference") else "External check",
+            basis=(
+                "OCR and QR" if a.get("reference_review_only")
+                else "Local reference" if a.get("local_reference") else "External check"
+            ),
         )
     return row
