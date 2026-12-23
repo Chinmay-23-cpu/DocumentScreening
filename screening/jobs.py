@@ -85,7 +85,7 @@ def _sanitize_portraits(values):
     return cleaned
 
 
-def execute(case, job, user, inputs, retry, slots):
+def execute(case, job, user, inputs, retry, slots, validated_images=None):
     cid = case["id"]
     last_stage = 1
 
@@ -113,7 +113,10 @@ def execute(case, job, user, inputs, retry, slots):
         result = {}
         try:
             result = pipeline.run_ocr_then_ssim(
-                *inputs, progress=progress, checkpoint=checkpoint
+                *inputs,
+                progress=progress,
+                checkpoint=checkpoint,
+                validated_images=validated_images,
             )
             assessment = result["assessment"]
             layers = result["layers"]
@@ -218,10 +221,12 @@ def routes(actor, revision, slots):
         try:
             from starlette.concurrency import run_in_threadpool
 
-            await run_in_threadpool(pipeline.validate_pair, *args)
+            validated_images = await run_in_threadpool(pipeline.validate_pair, *args)
             storage.start_job(cid, job, user, int(version), args[-1], retry)
             Thread(
-                target=execute, args=(case, job, user, args, retry, slots), daemon=True
+                target=execute,
+                args=(case, job, user, args, retry, slots, validated_images),
+                daemon=True,
             ).start()
         except Exception as exc:
             slots.release()
@@ -249,7 +254,7 @@ def routes(actor, revision, slots):
                     last = row
                 if row["state"] != "running":
                     return
-                await asyncio.sleep(0.35)
+                await asyncio.sleep(0.15)
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 

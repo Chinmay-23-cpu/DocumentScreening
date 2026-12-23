@@ -91,6 +91,7 @@ def extract(
         {doc_type, fields, validation, [qr_match for AADHAAR], warnings}
     """
     import numpy as np
+    from concurrent.futures import ThreadPoolExecutor
 
     original = (
         load_image(image_path) if isinstance(image_path, (str, Path)) else image_path
@@ -98,6 +99,13 @@ def extract(
     stage(4)
     orient_turns = 0
     orig_w, orig_h = original.shape[1], original.shape[0]
+    qr_future = None
+    qr_pool: ThreadPoolExecutor | None = None
+    if pan_requested and ocr_backend is None:
+        from . import pan_qr_adapter
+
+        qr_pool = ThreadPoolExecutor(max_workers=1)
+        qr_future = qr_pool.submit(pan_qr_adapter.decode, original, debug_qr=debug_qr)
     try:
         doc_type, _score, cls_warnings, tokens, warnings, orient_turns, (orig_w, orig_h) = (
             _detect_with_orientation(
@@ -105,6 +113,8 @@ def extract(
             )
         )
     except RuntimeError:
+        if qr_pool is not None:
+            qr_pool.shutdown(wait=False)
         if not pan_requested:
             raise
         doc_type, cls_warnings, tokens, warnings = (
@@ -113,6 +123,8 @@ def extract(
             [],
             ["OCR_BACKEND_UNAVAILABLE"],
         )
+        qr_future = None
+        qr_pool = None
     warnings.extend(cls_warnings)
     work_image = (
         np.ascontiguousarray(np.rot90(original, orient_turns))
@@ -121,6 +133,8 @@ def extract(
     )
 
     if doc_type == DocType.AADHAAR:
+        if qr_pool is not None:
+            qr_pool.shutdown(wait=False)
         fields, validation, ext_warnings = extract_aadhaar(
             tokens, work_image, min_conf=min_conf, today=today
         )
@@ -162,13 +176,21 @@ def extract(
 
         try:
             stage(8)
-            qr_result = pan_qr_adapter.decode(work_image, debug_qr=debug_qr)
+            if qr_future is not None:
+                qr_result = qr_future.result()
+                if orient_turns and qr_result.status != "OK":
+                    qr_result = pan_qr_adapter.decode(work_image, debug_qr=debug_qr)
+            else:
+                qr_result = pan_qr_adapter.decode(work_image, debug_qr=debug_qr)
         except Exception as exc:
             warnings.append(f"PAN_QR_ERROR: {type(exc).__name__}")
             qr_result = pan_qr_adapter.PanQrResult(
                 status="LIBRARY_ERROR",
                 raw_meta={"message": type(exc).__name__, "warnings": []},
             )
+        finally:
+            if qr_pool is not None:
+                qr_pool.shutdown(wait=False)
 
         for qr_warn in qr_result.raw_meta.get("warnings", []) or []:
             if qr_warn not in warnings:

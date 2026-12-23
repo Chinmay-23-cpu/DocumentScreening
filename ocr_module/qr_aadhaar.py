@@ -69,12 +69,29 @@ def _bounded_decode(compressed):
     return data
 
 
-def _decode_with_zxing(image: np.ndarray) -> str | None:
-    """Attempt decoding using zxing-cpp (handles dense rotated Aadhaar QRs without libzbar)."""
+def _zxing_bbox(barcode: object, w: int, h: int, pad: int = 0) -> list[int] | None:
+    pos = getattr(barcode, "position", None)
+    if pos is None:
+        return None
+    corners = (
+        getattr(pos, "top_left", None),
+        getattr(pos, "top_right", None),
+        getattr(pos, "bottom_right", None),
+        getattr(pos, "bottom_left", None),
+    )
+    if not all(c is not None for c in corners):
+        return None
+    xs = [float(c.x) - pad for c in corners]
+    ys = [float(c.y) - pad for c in corners]
+    return _clamp_bbox(min(xs), min(ys), max(xs), max(ys), w, h)
+
+
+def _decode_with_zxing_bbox(image: np.ndarray) -> tuple[str | None, list[int] | None]:
+    """Attempt decoding using zxing-cpp and return (text, bbox)."""
     try:
         import zxingcpp  # type: ignore[import-not-found]
     except Exception:
-        return None
+        return None, None
     try:
         barcodes = zxingcpp.read_barcodes(
             image,
@@ -84,47 +101,105 @@ def _decode_with_zxing(image: np.ndarray) -> str | None:
             try_invert=True,
         )
     except Exception:
-        return None
+        return None, None
+    h, w = image.shape[:2]
     for bc in barcodes:
         if bc.text:
-            return bc.text.strip()
-    return None
+            return bc.text.strip(), _zxing_bbox(bc, w, h)
+    return None, None
 
 
-def _decode_with_pyzbar(image: np.ndarray) -> str | None:
+def _decode_with_zxing(image: np.ndarray) -> str | None:
+    """Attempt decoding using zxing-cpp (handles dense rotated Aadhaar QRs without libzbar)."""
+    return _decode_with_zxing_bbox(image)[0]
+
+
+def _decode_with_pyzbar_bbox(image: np.ndarray) -> tuple[str | None, list[int] | None]:
     """Attempt decoding using pyzbar if installed and libzbar is available."""
     try:
         from pyzbar.pyzbar import decode as zbar_decode  # type: ignore[import-not-found]
     except Exception:
-        return None
+        return None, None
     try:
         symbols = zbar_decode(image)
     except Exception:
-        return None
+        return None, None
+    h, w = image.shape[:2]
     for sym in symbols:
         if sym.type == "QRCODE" and sym.data:
-            return sym.data.decode("utf-8", errors="replace").strip()
-    return None
+            box: list[int] | None = None
+            polygon = getattr(sym, "polygon", None)
+            if polygon:
+                xs = [float(p.x) for p in polygon]
+                ys = [float(p.y) for p in polygon]
+                box = _clamp_bbox(min(xs), min(ys), max(xs), max(ys), w, h)
+            elif getattr(sym, "rect", None) is not None:
+                rect = sym.rect
+                box = _clamp_bbox(
+                    float(rect.left),
+                    float(rect.top),
+                    float(rect.left + rect.width),
+                    float(rect.top + rect.height),
+                    w,
+                    h,
+                )
+            return sym.data.decode("utf-8", errors="replace").strip(), box
+    return None, None
+
+
+def _decode_with_pyzbar(image: np.ndarray) -> str | None:
+    """Attempt decoding using pyzbar if installed and libzbar is available."""
+    return _decode_with_pyzbar_bbox(image)[0]
+
+
+def _decode_with_opencv_bbox(
+    image: np.ndarray, detector: cv2.QRCodeDetector
+) -> tuple[str | None, list[int] | None]:
+    """Attempt decoding using OpenCV's QRCodeDetector and return (text, bbox)."""
+    try:
+        data, pts, _straight = detector.detectAndDecode(image)
+        if data:
+            box: list[int] | None = None
+            if pts is not None:
+                arr = pts.reshape(-1, 2)
+                h, w = image.shape[:2]
+                box = _clamp_bbox(
+                    float(arr[:, 0].min()),
+                    float(arr[:, 1].min()),
+                    float(arr[:, 0].max()),
+                    float(arr[:, 1].max()),
+                    w,
+                    h,
+                )
+            return data.strip(), box
+    except (cv2.error, UnicodeDecodeError):
+        return None, None
+    return None, None
 
 
 def _decode_with_opencv(image: np.ndarray, detector: cv2.QRCodeDetector) -> str | None:
     """Attempt decoding using OpenCV's QRCodeDetector."""
-    try:
-        data, _pts, _straight = detector.detectAndDecode(image)
-        if data:
-            return data.strip()
-    except (cv2.error, UnicodeDecodeError):
-        return None
-    return None
+    return _decode_with_opencv_bbox(image, detector)[0]
+
+
+def _decode_any_with_bbox(
+    image: np.ndarray, detector: cv2.QRCodeDetector
+) -> tuple[str | None, list[int] | None]:
+    """Try zxing-cpp, then pyzbar (if libzbar installed), then OpenCV."""
+    for fn in (
+        lambda im: _decode_with_zxing_bbox(im),
+        lambda im: _decode_with_pyzbar_bbox(im),
+        lambda im: _decode_with_opencv_bbox(im, detector),
+    ):
+        text, box = fn(image)
+        if text:
+            return text, box
+    return None, None
 
 
 def _decode_any(image: np.ndarray, detector: cv2.QRCodeDetector) -> str | None:
     """Try zxing-cpp, then pyzbar (if libzbar installed), then OpenCV."""
-    return (
-        _decode_with_zxing(image)
-        or _decode_with_pyzbar(image)
-        or _decode_with_opencv(image, detector)
-    )
+    return _decode_any_with_bbox(image, detector)[0]
 
 
 def _add_quiet_zone(image: np.ndarray, pad: int = 24) -> np.ndarray:
@@ -219,31 +294,43 @@ def _preprocess_variants(gray: np.ndarray) -> list[np.ndarray]:
     return variants
 
 
-def detect_and_decode_qr(image: np.ndarray) -> str | None:
-    """Decode QR text from the original image, retrying crops and enhancement variants."""
+def detect_and_decode_qr_with_bbox(
+    image: np.ndarray,
+) -> tuple[str | None, list[int] | None]:
+    """Decode QR text and return (payload, bbox) in original image coordinates."""
     detector = cv2.QRCodeDetector()
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    h, w = gray.shape[:2]
 
     # 1. Original image fast pass (zxing-cpp / pyzbar / OpenCV).
-    decoded = _decode_any(gray, detector)
+    decoded, box = _decode_any_with_bbox(gray, detector)
     if decoded:
-        return decoded
+        return decoded, box
     if image.ndim == 3:
-        decoded = _decode_any(image, detector)
+        decoded, box = _decode_any_with_bbox(image, detector)
         if decoded:
-            return decoded
+            return decoded, box
 
     # Rectify detected corners before retrying dense, skewed codes.
     try:
         found, corners = detector.detect(gray)
         if found and corners is not None:
-            square = np.float32([[0,0], [599,0], [599,599], [0,599]])
-            matrix = cv2.getPerspectiveTransform(corners.reshape(4,2).astype(np.float32), square)
+            pts = corners.reshape(-1, 2).astype(np.float32)
+            det_box = _clamp_bbox(
+                float(pts[:, 0].min()),
+                float(pts[:, 1].min()),
+                float(pts[:, 0].max()),
+                float(pts[:, 1].max()),
+                w,
+                h,
+            )
+            square = np.float32([[0, 0], [599, 0], [599, 599], [0, 599]])
+            matrix = cv2.getPerspectiveTransform(pts, square)
             for interpolation in (cv2.INTER_CUBIC, cv2.INTER_NEAREST):
-                crop = cv2.warpPerspective(gray, matrix, (600,600), flags=interpolation)
+                crop = cv2.warpPerspective(gray, matrix, (600, 600), flags=interpolation)
                 decoded = _decode_with_zxing(_add_quiet_zone(crop, 40))
                 if decoded:
-                    return decoded
+                    return decoded, det_box
     except cv2.error:
         pass
 
@@ -256,7 +343,7 @@ def detect_and_decode_qr(image: np.ndarray) -> str | None:
         padded = _add_quiet_zone(crop, pad=20)
         decoded = _decode_any(padded, detector)
         if decoded:
-            return decoded
+            return decoded, None
         # Enhanced crop retries across all available decoders.
         crop_clahe = clahe_op.apply(padded)
         crop_variants = [
@@ -276,15 +363,20 @@ def detect_and_decode_qr(image: np.ndarray) -> str | None:
         for variant in crop_variants:
             decoded = _decode_any(variant, detector)
             if decoded:
-                return decoded
+                return decoded, None
 
     # 3. Full-image enhanced variants (bounded resolution).
     for variant in _preprocess_variants(gray):
         decoded = _decode_any(variant, detector)
         if decoded:
-            return decoded
+            return decoded, None
 
-    return None
+    return None, None
+
+
+def detect_and_decode_qr(image: np.ndarray) -> str | None:
+    """Decode QR text from the original image, retrying crops and enhancement variants."""
+    return detect_and_decode_qr_with_bbox(image)[0]
 
 
 def _clamp_bbox(

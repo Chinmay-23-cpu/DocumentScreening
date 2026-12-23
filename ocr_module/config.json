@@ -23,6 +23,10 @@
     "T_low": 0.25,
     "uncertain_margin_low_quality": 0.1
   },
+  "fast_path": {
+    "enabled": true,
+    "clear_margin": 0.08
+  },
   "quality": {
     "min_qr_face_px": 28,
     "min_qr_blur_var": 30.0,

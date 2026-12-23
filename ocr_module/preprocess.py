@@ -32,6 +32,8 @@ def to_grayscale(image: np.ndarray) -> np.ndarray:
 
 def denoise(gray: np.ndarray, *, h: float = 7.0) -> np.ndarray:
     """Apply gentle non-local means denoising preserving thin text strokes."""
+    if h <= 0:
+        return gray
     return cv2.fastNlMeansDenoising(
         gray, None, h=h, templateWindowSize=7, searchWindowSize=21
     )
@@ -160,7 +162,7 @@ def preprocess_image(
     *,
     target_min_side: int = 800,
     max_scale: float = 3.0,
-    denoise_strength: float = 7.0,
+    denoise_strength: float = 0.0,
     deskew_enabled: bool = True,
 ) -> tuple[np.ndarray, TransformMeta]:
     """Run grayscale -> denoise -> deskew -> upscale and return (image, TransformMeta)."""

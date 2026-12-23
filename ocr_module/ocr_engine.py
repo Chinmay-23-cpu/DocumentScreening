@@ -53,6 +53,13 @@ def _quad_to_token(quad: Any, text: str, conf: float) -> OCRToken | None:
     return OCRToken(text=cleaned, conf=score, bbox=bbox, polygon=pts)
 
 
+def _default_ocr_threads() -> int:
+    raw = os.getenv("FORGECATCH_OCR_THREADS")
+    if raw and raw.isdigit():
+        return max(1, min(16, int(raw)))
+    return min(4, max(2, (os.cpu_count() or 4) // 2))
+
+
 class PaddleOCRBackend:
     """PaddleOCR backend supporting both 3.x (predict) and 2.x (ocr) APIs."""
 
@@ -82,7 +89,7 @@ class PaddleOCRBackend:
         self._engine=PaddleOCR(text_detection_model_dir=str(detector), text_recognition_model_dir=str(recognition),
             text_detection_model_name=detector.name,text_recognition_model_name=rec_model,
             use_doc_orientation_classify=False,use_doc_unwarping=False,use_textline_orientation=False,
-            enable_mkldnn=True,text_det_limit_side_len=960,cpu_threads=2)
+            enable_mkldnn=True,text_det_limit_side_len=960,cpu_threads=_default_ocr_threads())
         self._use_predict_api=True
 
     def read(self, image: np.ndarray) -> list[OCRToken]:
@@ -240,6 +247,21 @@ def run_ocr(
         ) from exc
 
 
+def _field_validated(name: str, validation: dict[str, Any]) -> bool:
+    if name == "dob":
+        return validation.get("dob_valid") is True
+    if name == "gender":
+        return validation.get("gender_valid") is True
+    if name == "aadhaar_number":
+        return (
+            validation.get("uid_verhoeff_ok") is True
+            or (validation.get("masked") is True and validation.get("last4_ok") is True)
+        )
+    if name == "pan_number":
+        return validation.get("pan_format_ok") is True
+    return True
+
+
 def retry_fields(image, first, extractor, required):
     """Re-extract weak fields from contrast-enhanced print, independent of QR values."""
     from .preprocess import preprocess_image
@@ -250,7 +272,13 @@ def retry_fields(image, first, extractor, required):
         valid = sum(v is True for v in checks.values())
         return sum((values[k].conf or 0.5) for k in required if k in values and values[k].value) + .15 * valid
 
-    if all(k in fields and fields[k].value and (fields[k].conf or 0) >= .87 for k in required):
+    if required and all(
+        k in fields
+        and fields[k].value
+        and (fields[k].conf or 0) >= (0.80 if _field_validated(k, validation) else 0.87)
+        and (k not in {"dob", "gender", "pan_number"} or _field_validated(k, validation))
+        for k in required
+    ):
         return first
     try:
         gray, transform = preprocess_image(image, target_min_side=960, deskew_enabled=False, denoise_strength=0)

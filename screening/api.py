@@ -77,11 +77,18 @@ async def lifespan(_app):
             jobs.purge()
             await asyncio.to_thread(storage.expire)
 
+    from threading import Thread
+    from . import transport
+
+    if os.getenv("SCREENING_PREWARM_OCR") == "1":
+        Thread(target=transport.prewarm_worker, daemon=True).start()
+
     task = asyncio.create_task(housekeeping())
     try:
         yield
     finally:
         task.cancel()
+        transport.shutdown_workers()
 
 
 app = FastAPI(

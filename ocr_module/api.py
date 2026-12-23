@@ -15,6 +15,7 @@ from screening.ssim_preprocessing import ALLOWED_EXTENSIONS as _ALLOWED_EXTENSIO
 from screening.transport import validate, run_worker, BodyGuard, worker_key, HEADERS
 from .evidence import stage, minimize
 import hmac, sys
+from concurrent.futures import ThreadPoolExecutor
 from threading import BoundedSemaphore
 from fastapi.responses import JSONResponse
 
@@ -27,6 +28,7 @@ from .preprocess import preprocess_image
 from .qr_aadhaar import (
     SecureQRFormatError,
     detect_and_decode_qr,
+    detect_and_decode_qr_with_bbox,
     extract_secure_qr_photo,
     match_qr_against_ocr,
     parse_aadhaar_qr_payload,
@@ -82,6 +84,35 @@ def _decode_uploaded_image(
         raise HTTPException(400, "Invalid or unsupported image format.") from None
 
 
+def _find_qr_across_images_with_bbox(
+    candidates: list[tuple[str, np.ndarray]],
+) -> tuple[
+    str | None,
+    str | None,
+    dict[str, str | None] | None,
+    str | None,
+    str | None,
+    list[int] | None,
+]:
+    """Search for and parse an Aadhaar QR across images in priority order.
+
+    Returns (qr_source, qr_format, qr_fields, raw_payload, error_reason, qr_bbox).
+    """
+    parse_error: str | None = None
+    for side, image in candidates:
+        raw_payload, qr_bbox = detect_and_decode_qr_with_bbox(image)
+        if not raw_payload:
+            continue
+        try:
+            qr_format, qr_fields = parse_aadhaar_qr_payload(raw_payload)
+            return side, qr_format, qr_fields, raw_payload, None, qr_bbox
+        except SecureQRFormatError:
+            logger.warning("QR parse failed.")
+            parse_error = "QR_PARSE_ERROR"
+
+    return None, None, None, None, parse_error or "QR_NOT_FOUND", None
+
+
 def _find_qr_across_images(
     candidates: list[tuple[str, np.ndarray]],
 ) -> tuple[
@@ -91,19 +122,7 @@ def _find_qr_across_images(
 
     Returns (qr_source, qr_format, qr_fields, raw_payload, error_reason).
     """
-    parse_error: str | None = None
-    for side, image in candidates:
-        raw_payload = detect_and_decode_qr(image)
-        if not raw_payload:
-            continue
-        try:
-            qr_format, qr_fields = parse_aadhaar_qr_payload(raw_payload)
-            return side, qr_format, qr_fields, raw_payload, None
-        except SecureQRFormatError:
-            logger.warning("QR parse failed.")
-            parse_error = "QR_PARSE_ERROR"
-
-    return None, None, None, None, parse_error or "QR_NOT_FOUND"
+    return _find_qr_across_images_with_bbox(candidates)[:5]
 
 
 def _compact_ocr_main(fields: dict[str, ExtractedField]) -> dict[str, Any]:
@@ -209,6 +228,24 @@ def _merge_validation(
     }
 
 
+def _aadhaar_required_fields(
+    tokens: list[Any], fields: dict[str, ExtractedField]
+) -> tuple[str, ...]:
+    has_front_identity = any(
+        fields.get(k) is not None and fields[k].value is not None
+        for k in ("name", "dob", "year_of_birth", "gender")
+    )
+    if has_front_identity:
+        return ("name", "dob", "gender", "aadhaar_number")
+    has_address_value = fields.get("address") is not None and bool(fields["address"].value)
+    has_vid = fields.get("vid") is not None and bool(fields["vid"].value)
+    text_blob = " ".join(str(getattr(tok, "text", "")).lower() for tok in tokens)
+    looks_back = has_address_value or has_vid or "address" in text_blob or "unique identification" in text_blob
+    if looks_back:
+        return ("address",)
+    return ("name", "dob", "gender", "aadhaar_number")
+
+
 def _run_aadhaar_side_ocr(
     image: np.ndarray,
     *,
@@ -226,16 +263,47 @@ def _run_aadhaar_side_ocr(
     fields, validation, ext_warnings = extract_aadhaar(tokens, image)
     if ocr_backend is None:
         from .ocr_engine import retry_fields
-        required = ("address", "aadhaar_number") if fields.get("address") and fields["address"].value else ("name", "dob", "gender", "aadhaar_number")
+        required = _aadhaar_required_fields(tokens, fields)
         fields, validation, ext_warnings = retry_fields(
             image, (fields, validation, ext_warnings), extract_aadhaar, required)
     warnings.extend(ext_warnings)
     return doc_type, fields, validation, warnings
 
 
-def _compare_aadhaar_portraits(front, qr_photo, debug_qr):
+def _prealign_card_face(front_image: np.ndarray):
     try:
-        face = compare_faces(front, qr_photo, debug_qr=debug_qr)
+        from .face_compare import _load_local_models, load_face_config
+
+        cfg = load_face_config()
+        detector, _embedders, _flags = _load_local_models(cfg)
+        if detector is None:
+            return None
+        det_thresh = float(cfg.get("models", {}).get("arcface", {}).get("det_thresh", 0.5))
+        return detector.detect_and_align(front_image, det_thresh=det_thresh, is_qr=False)
+    except Exception:
+        return None
+
+
+def _decode_qr_and_photo(candidates: list[tuple[str, np.ndarray]]):
+    qr_source, qr_format, qr_fields, raw_qr, qr_err, qr_bbox = _find_qr_across_images_with_bbox(
+        candidates
+    )
+    qr_photo = (
+        extract_secure_qr_photo(raw_qr)
+        if raw_qr is not None and qr_format == "SECURE_QR"
+        else None
+    )
+    return qr_source, qr_format, qr_fields, raw_qr, qr_err, qr_bbox, qr_photo
+
+
+def _compare_aadhaar_portraits(front, qr_photo, debug_qr, precomputed_card_aligned=None):
+    try:
+        face = compare_faces(
+            front,
+            qr_photo,
+            debug_qr=debug_qr,
+            precomputed_card_aligned=precomputed_card_aligned,
+        )
     except Exception as exc:
         logger.warning("Aadhaar portrait comparison unavailable: %s", type(exc).__name__)
         face = {"abstention_reason": "FACE_COMPARE_ERROR"}
@@ -260,6 +328,13 @@ def _verify_aadhaar_images(
     qr_candidates.append(("front", front_image))
 
     warnings: list[str] = []
+    bg_pool = ThreadPoolExecutor(max_workers=2)
+    qr_future = bg_pool.submit(_decode_qr_and_photo, qr_candidates)
+    card_det_future = (
+        bg_pool.submit(_prealign_card_face, front_image)
+        if ocr_backend is None
+        else None
+    )
     try:
         front_type, front_fields, front_val, front_warn = _run_aadhaar_side_ocr(
             front_image, ocr_backend=ocr_backend
@@ -271,14 +346,9 @@ def _verify_aadhaar_images(
         )
     except RuntimeError:
         logger.warning("Local OCR backend unavailable; returning QR-only result.")
-        qr_source, qr_format, qr_fields, raw_qr, qr_err = _find_qr_across_images(
-            qr_candidates
-        )
-        qr_photo = (
-            extract_secure_qr_photo(raw_qr)
-            if raw_qr is not None and qr_format == "SECURE_QR"
-            else None
-        )
+        qr_source, qr_format, qr_fields, raw_qr, qr_err, _qr_bbox, qr_photo = qr_future.result()
+        prealigned = card_det_future.result() if card_det_future is not None else None
+        bg_pool.shutdown(wait=False)
         output = {
             "ocr": None,
             "qr": _safe_qr_summary(qr_fields),
@@ -297,7 +367,9 @@ def _verify_aadhaar_images(
                 "fields": {},
                 "mismatched_fields": [],
             },
-            "photo_match": _compare_aadhaar_portraits(front_image, qr_photo, debug_qr),
+            "photo_match": _compare_aadhaar_portraits(
+                front_image, qr_photo, debug_qr, precomputed_card_aligned=prealigned
+            ),
             "warnings": ["OCR_BACKEND_UNAVAILABLE"],
         }
         if return_internal:
@@ -309,6 +381,7 @@ def _verify_aadhaar_images(
     )
 
     if front_type == DocType.PAN or back_type == DocType.PAN:
+        bg_pool.shutdown(wait=False, cancel_futures=True)
         raise HTTPException(
             status_code=422,
             detail=(
@@ -318,6 +391,7 @@ def _verify_aadhaar_images(
             ),
         )
     if back_image is None and front_type != DocType.AADHAAR:
+        bg_pool.shutdown(wait=False, cancel_futures=True)
         raise HTTPException(
             status_code=422,
             detail=(
@@ -334,9 +408,9 @@ def _verify_aadhaar_images(
     merged_validation = _merge_validation(front_val, back_val, field_sources)
 
     stage(8)
-    qr_source, qr_format, qr_fields, raw_qr, qr_err = _find_qr_across_images(
-        qr_candidates
-    )
+    qr_source, qr_format, qr_fields, raw_qr, qr_err, qr_bbox, qr_photo = qr_future.result()
+    prealigned = card_det_future.result() if card_det_future is not None else None
+    bg_pool.shutdown(wait=False)
     if qr_fields is None or qr_format is None:
         qr_match = QRMatchResult(
             qr_decoded=False,
@@ -355,28 +429,28 @@ def _verify_aadhaar_images(
             xml_payload=raw_qr if qr_format == "XML_QR" else None,
             debug_qr=debug_qr,
         )
-        qr_photo = (
-            extract_secure_qr_photo(raw_qr)
-            if raw_qr is not None and qr_format == "SECURE_QR"
-            else None
-        )
 
     # The name can be read from the reverse, but the portrait is on the front.
     stage(11)
-    photo_match = _compare_aadhaar_portraits(front_image, qr_photo, debug_qr)
+    photo_match = _compare_aadhaar_portraits(
+        front_image, qr_photo, debug_qr, precomputed_card_aligned=prealigned
+    )
 
     match_dict = qr_match.model_dump()
     match_dict["qr_source"] = qr_source
     if qr_source:
-        try:
-            from .qr_aadhaar import detect_qr_bbox
+        if qr_bbox is not None:
+            match_dict["region"] = qr_bbox
+        else:
+            try:
+                from .qr_aadhaar import detect_qr_bbox
 
-            image = back_image if qr_source == "back" else front_image
-            region = detect_qr_bbox(image)
-            if region is not None:
-                match_dict["region"] = region
-        except (cv2.error, ValueError):
-            pass
+                image = back_image if qr_source == "back" else front_image
+                region = detect_qr_bbox(image)
+                if region is not None:
+                    match_dict["region"] = region
+            except (cv2.error, ValueError):
+                pass
     for entry in match_dict.get("mismatched_fields", []):
         if entry.get("bbox") is not None:
             entry["bbox"] = list(entry["bbox"])
@@ -527,6 +601,8 @@ def _run_single_extract(
     result["ocr_available"] = "OCR_BACKEND_UNAVAILABLE" not in result.get(
         "warnings", []
     )
+    if return_internal:
+        result["_front_image"] = image
     if result.get("doc_type") == "AADHAAR":
         qr_match = result.get("qr_match") or {}
         if qr_match.get("qr_decoded"):

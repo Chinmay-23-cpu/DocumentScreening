@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import os
 import secrets
 import hmac
 import re
+from threading import Lock
 from . import transport
 from .assessment import assess, collect
 from .layout_views import inspect_layout
@@ -401,12 +405,12 @@ def build_processing_layers(
             "stage": "ocr",
             "label": "Grayscale",
             "description": "Single-channel luminance image used as the baseline input for OCR preprocessing.",
-            "src": _encode_png_data_url(gray),
+            "src": _encode_jpeg_data_url(gray, quality=86),
         }
     )
 
     denoised = cv2.fastNlMeansDenoising(
-        gray, None, h=7.0, templateWindowSize=7, searchWindowSize=21
+        gray, None, h=7.0, templateWindowSize=5, searchWindowSize=11
     )
     result.append(
         {
@@ -414,7 +418,7 @@ def build_processing_layers(
             "stage": "ocr",
             "label": "Denoised",
             "description": "Non-local means denoising preserving thin printed character strokes.",
-            "src": _encode_png_data_url(denoised),
+            "src": _encode_jpeg_data_url(denoised, quality=86),
         }
     )
 
@@ -551,6 +555,93 @@ _LAYER_LABELS = {
 }
 
 
+_PHOTO_SSIM_VIEWS = frozenset(
+    {
+        "reference",
+        "aligned",
+        "comparison",
+        "heatmap",
+        "diff_mask",
+        "contours",
+        "reference_boxes",
+        "boxes",
+    }
+)
+_REF_TEXT_LOCK = Lock()
+_REFERENCE_TEXT_CACHE: OrderedDict[tuple[str, str, str], dict[str, str]] = OrderedDict()
+_REF_TEXT_CACHE_MAX = 32
+
+
+def _cached_reference_text(
+    ref_front_bytes: bytes | None,
+    ref_back_bytes: bytes | None,
+    doc_type: str,
+    checkpoint,
+) -> dict[str, str]:
+    key = (
+        doc_type,
+        hashlib.sha256(ref_front_bytes).hexdigest() if ref_front_bytes else "",
+        hashlib.sha256(ref_back_bytes).hexdigest() if ref_back_bytes else "",
+    )
+    with _REF_TEXT_LOCK:
+        cached = _REFERENCE_TEXT_CACHE.get(key)
+        if cached is not None:
+            _REFERENCE_TEXT_CACHE.move_to_end(key)
+            return dict(cached)
+    vals = transport.run_reference_text_worker(
+        OCR_VENV_PYTHON,
+        ref_front_bytes,
+        ref_back_bytes,
+        doc_type,
+        checkpoint=checkpoint,
+    )
+    if vals:
+        with _REF_TEXT_LOCK:
+            _REFERENCE_TEXT_CACHE[key] = dict(vals)
+            while len(_REFERENCE_TEXT_CACHE) > _REF_TEXT_CACHE_MAX:
+                _REFERENCE_TEXT_CACHE.popitem(last=False)
+    return vals
+
+
+def _build_all_processing_layers(images: list[np.ndarray]) -> list[dict[str, Any]]:
+    visual: list[dict[str, Any]] = []
+    for side, image in zip(["front", "back"], images):
+        for layer in build_processing_layers(image):
+            visual.append(dict(layer, side=side, width=image.shape[1], height=image.shape[0]))
+    return visual
+
+
+def _safe_match_judge(image: np.ndarray, raw: bytes | None, profile: str):
+    try:
+        return reference_matcher.match_judge_image(image, raw, profile), None
+    except (ValueError, RuntimeError, OSError, cv2.error):
+        return None, "The judge reference comparison could not finish."
+
+
+def _encode_ssim_views(views: dict[str, np.ndarray], side: str) -> list[dict[str, str]]:
+    encoded_by_id: dict[int, str] = {}
+    items: list[dict[str, str]] = []
+    for key, view in views.items():
+        obj_id = id(view)
+        src = encoded_by_id.get(obj_id)
+        if src is None:
+            src = (
+                _encode_jpeg_data_url(view, quality=86)
+                if key in _PHOTO_SSIM_VIEWS
+                else _encode_png_data_url(view)
+            )
+            encoded_by_id[obj_id] = src
+        items.append(
+            dict(
+                id=key,
+                label=_LAYER_LABELS.get(key, key.replace("_", " ").capitalize()),
+                side=side,
+                src=src,
+            )
+        )
+    return items
+
+
 def run_ocr_then_ssim(
     front_bytes,
     front_name,
@@ -560,6 +651,7 @@ def run_ocr_then_ssim(
     *,
     progress=None,
     checkpoint=None,
+    validated_images=None,
 ):
     begin = time.monotonic()
     hooks = {}
@@ -569,7 +661,11 @@ def run_ocr_then_ssim(
         hooks["checkpoint"] = checkpoint
     mark = progress or (lambda *_: None)
     inputs = front_bytes, front_name, back_bytes, back_name
-    images = validate_pair(*inputs, doc_type)
+    images = (
+        validated_images
+        if validated_images is not None
+        else validate_pair(*inputs, doc_type)
+    )
     profiles = ["pan"] if doc_type == "pan" else ["aadhaar_front", "aadhaar_back"]
     mark(2)
     blur = _build_blur_summary(images[0], images[1] if back_bytes else None)
@@ -577,80 +673,94 @@ def run_ocr_then_ssim(
         q["resolution"] = f"{image.shape[1]} × {image.shape[0]}"
     early = collect(doc_type, blur["images"], {}, [])
     mark(4, [c for c in early if c.stage in (1, 2)])
-    visual = []
-    for side, image in zip(["front", "back"], images):
-        for layer in build_processing_layers(image):
-            visual.append(dict(layer, side=side, width=image.shape[1], height=image.shape[0]))
-    mark(6, [c for c in early if c.stage in (1, 2, 4)])
+
+    # Overlap CPU-bound preview layers and judge reference matching with OCR.
+    bg_pool = ThreadPoolExecutor(max_workers=2)
+    layers_future = bg_pool.submit(_build_all_processing_layers, images)
+    match_futures = (
+        [
+            bg_pool.submit(_safe_match_judge, image, raw, profile)
+            for image, profile, raw in zip(images, profiles, (front_bytes, back_bytes))
+        ]
+        if progress is not None
+        else None
+    )
 
     started = time.monotonic()
     failed = False
     try:
-        ocr, source = run_ocr_stage(*inputs, doc_type=doc_type, **hooks)
-    except ValueError:
-        if not progress:
-            raise
-        ocr, source = {"sides": {"front": "UNCONFIRMED"}}, "worker"
-    except (RuntimeError, TimeoutError) as exc:
-        if not progress:
-            raise
-        failed = bool(os.getenv("OCR_MODULE_URL")) or OCR_VENV_PYTHON.is_file()
-        ocr = {"worker_issue": (
-            "The OCR worker exceeded its processing time limit."
-            if isinstance(exc, TimeoutError) else
-            "The OCR worker stopped without a usable response." if failed else
-            "The local OCR worker environment is unavailable."
-        )}
-        source = "unavailable"
-    if doc_type == "pan" and ocr.get("doc_type") == "AADHAAR":
-        if not progress:
-            raise ValueError("Detected Aadhaar. Choose both sides.")
-        ocr = {"sides": {"front": "AADHAAR"}}
-    review_values = ocr.pop("review_values", {})
-    stage1 = dict(
-        source=source,
-        duration_ms=round(1000 * (time.monotonic() - started), 1),
-        blur_check=blur,
-    )
-    mark(
-        12,
-        [
-            c
-            for c in collect(doc_type, blur["images"], ocr, [])
-            if c.stage not in (3, 12, 13)
-        ],
-    )
-    layouts, matches = [], []
-    for side, image, profile, raw in zip(("front", "back"), images, profiles, (front_bytes, back_bytes)):
-        if checkpoint:
-            checkpoint()
-        selected = None
         try:
-            selected = reference_matcher.match_judge_image(image, raw, profile)
-            if selected:
-                layout, views = tamper_detection.analyze(
-                    image, profile, selected, ocr, preview=bool(progress), advisory=True
-                )
-            elif progress is None:
-                layout, views = inspect_layout(image, profile, PROFILE_DIR)
-            else:
-                layout = {"status": "UNAVAILABLE", "explanation": "No verified dataset reference and alignment were available for this image."}
-                views = {}
-        except (ValueError, RuntimeError, OSError, cv2.error):
+            ocr, source = run_ocr_stage(*inputs, doc_type=doc_type, **hooks)
+        except ValueError:
+            if not progress:
+                raise
+            ocr, source = {"sides": {"front": "UNCONFIRMED"}}, "worker"
+        except (RuntimeError, TimeoutError) as exc:
+            if not progress:
+                raise
+            failed = bool(os.getenv("OCR_MODULE_URL")) or OCR_VENV_PYTHON.is_file()
+            ocr = {"worker_issue": (
+                "The OCR worker exceeded its processing time limit."
+                if isinstance(exc, TimeoutError) else
+                "The OCR worker stopped without a usable response." if failed else
+                "The local OCR worker environment is unavailable."
+            )}
+            source = "unavailable"
+        if doc_type == "pan" and ocr.get("doc_type") == "AADHAAR":
+            if not progress:
+                raise ValueError("Detected Aadhaar. Choose both sides.")
+            ocr = {"sides": {"front": "AADHAAR"}}
+        review_values = ocr.pop("review_values", {})
+        stage1 = dict(
+            source=source,
+            duration_ms=round(1000 * (time.monotonic() - started), 1),
+            blur_check=blur,
+        )
+        mark(
+            12,
+            [
+                c
+                for c in collect(doc_type, blur["images"], ocr, [])
+                if c.stage not in (3, 12, 13)
+            ],
+        )
+        visual = layers_future.result()
+        layouts, matches = [], []
+        for idx, (side, image, profile, raw) in enumerate(
+            zip(("front", "back"), images, profiles, (front_bytes, back_bytes))
+        ):
+            if checkpoint:
+                checkpoint()
             selected = None
-            layout = {"status": "UNAVAILABLE", "explanation": "The judge reference comparison could not finish."}
-            views = {}
-        matches.append(selected)
-        layouts.append(layout)
-        for key, view in views.items():
-            visual.append(
-                dict(
-                    id=key,
-                    label=_LAYER_LABELS.get(key, key.replace("_", " ").capitalize()),
-                    side=side,
-                    src=_encode_png_data_url(view),
-                )
-            )
+            match_err = None
+            try:
+                if match_futures is not None:
+                    selected, match_err = match_futures[idx].result()
+                else:
+                    selected = reference_matcher.match_judge_image(image, raw, profile)
+                if match_err is not None:
+                    layout = {"status": "UNAVAILABLE", "explanation": match_err}
+                    views = {}
+                elif selected:
+                    layout, views = tamper_detection.analyze(
+                        image, profile, selected, ocr, preview=bool(progress), advisory=True
+                    )
+                elif progress is None:
+                    layout, views = inspect_layout(image, profile, PROFILE_DIR)
+                else:
+                    layout = {"status": "UNAVAILABLE", "explanation": "No verified dataset reference and alignment were available for this image."}
+                    views = {}
+            except (ValueError, RuntimeError, OSError, cv2.error):
+                selected = None
+                layout = {"status": "UNAVAILABLE", "explanation": "The judge reference comparison could not finish."}
+                views = {}
+            matches.append(selected)
+            layouts.append(layout)
+            if views:
+                visual.extend(_encode_ssim_views(views, side))
+    finally:
+        bg_pool.shutdown(wait=False, cancel_futures=True)
+
     if (
         progress
         and os.getenv("SCREENING_REFERENCE_MODE", "on").lower() != "off"
@@ -675,12 +785,11 @@ def run_ocr_then_ssim(
         ref_back_bytes = encode_ref(1)
         if ref_front_bytes or ref_back_bytes:
             try:
-                ref_vals = transport.run_reference_text_worker(
-                    OCR_VENV_PYTHON,
+                ref_vals = _cached_reference_text(
                     ref_front_bytes,
                     ref_back_bytes,
                     doc_type,
-                    checkpoint=checkpoint or (lambda: None),
+                    checkpoint or (lambda: None),
                 )
                 for key, val in ref_vals.items():
                     if val:

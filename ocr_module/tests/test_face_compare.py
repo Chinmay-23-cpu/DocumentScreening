@@ -489,3 +489,120 @@ def test_extract_qr_photo_pan_branch(monkeypatch: pytest.MonkeyPatch) -> None:
     assert missing is None and err2 == "NO_QR"
 
 
+def test_is_plausible_qr_detection_filters_tiny_and_bad_landmarks() -> None:
+    from ocr_module.face_compare import _is_plausible_qr_detection
+
+    good_kps = np.array([[52, 62], [108, 62], [80, 92], [58, 122], [102, 122]], dtype=np.float32)
+    assert _is_plausible_qr_detection((20, 20, 140, 150), good_kps, 160, 160, 0.82, 0.5)
+    assert _is_plausible_qr_detection((20, 20, 140, 150), good_kps, 160, 160, 0.35, 0.5)
+
+    # 15px false-positive patch inside 60px portrait (40px inside 160px upscaled) at conf=0.3277.
+    tiny_kps = np.array([[72, 42], [88, 42], [80, 52], [74, 62], [86, 62]], dtype=np.float32)
+    assert not _is_plausible_qr_detection((60, 30, 100, 70), tiny_kps, 160, 160, 0.3277, 0.5)
+
+    # Collapsed eye distance or out-of-bounds landmarks must be rejected.
+    collapsed_kps = np.array([[80, 62], [82, 62], [81, 92], [75, 122], [85, 122]], dtype=np.float32)
+    assert not _is_plausible_qr_detection((20, 20, 140, 150), collapsed_kps, 160, 160, 0.9, 0.5)
+    oob_kps = np.array([[-90, 62], [108, 62], [80, 92], [58, 122], [102, 122]], dtype=np.float32)
+    assert not _is_plausible_qr_detection((20, 20, 140, 150), oob_kps, 160, 160, 0.9, 0.5)
+
+
+def test_scrfd_qr_tries_padded_before_low_thresh_and_rejects_tiny_fp() -> None:
+    from ocr_module.face_compare import SCRFDDetector
+
+    class _StubDet:
+        def __init__(self, handler):
+            self.det_thresh = 0.5
+            self._handler = handler
+            self.calls: list[tuple[tuple[int, int], float]] = []
+
+        def detect(self, img, max_num=0, metric="default"):
+            del max_num, metric
+            self.calls.append((img.shape[:2], self.det_thresh))
+            return self._handler(img.shape[:2], self.det_thresh)
+
+    class _StubAlign:
+        def __init__(self):
+            self.seen: list[tuple[tuple[int, int], np.ndarray]] = []
+
+        def norm_crop(self, img, landmark, image_size=112):
+            self.seen.append((img.shape[:2], landmark.copy()))
+            return cv2.resize(img, (image_size, image_size))
+
+    qr_img = _make_textured_face((210, 175, 145), (70, 110, 150), 160, 160)
+
+    # Case 1: unpadded misses at 0.5 and emits a tiny 0.33 FP at 0.15; padded hits 0.84 at 0.5.
+    def _padded_wins(shape, thresh):
+        if shape == (160, 160):
+            if thresh >= 0.5:
+                return np.empty((0, 5)), np.empty((0, 5, 2))
+            return (
+                np.array([[60, 30, 100, 70, 0.33]], dtype=np.float32),
+                np.array([[[72, 42], [88, 42], [80, 52], [74, 62], [86, 62]]], dtype=np.float32),
+            )
+        if shape == (320, 320):  # pad_50 = 80
+            return (
+                np.array([[100, 96, 220, 224, 0.84]], dtype=np.float32),
+                np.array([[[132, 142], [188, 142], [160, 172], [138, 202], [182, 202]]], dtype=np.float32),
+            )
+        return np.empty((0, 5)), np.empty((0, 5, 2))
+
+    det_obj = SCRFDDetector.__new__(SCRFDDetector)
+    det_obj._det = _StubDet(_padded_wins)
+    det_obj._face_align = _StubAlign()
+    res = det_obj.detect_and_align(qr_img, det_thresh=0.5, is_qr=True, qr_low_thresh=0.15, scale_from_native=160 / 60)
+    assert not res.used_fallback
+    assert res.det_conf == pytest.approx(0.84)
+    assert res.bbox == (20, 16, 140, 144)
+    assert res.native_face_px is not None and res.native_face_px >= 44
+    # Must never have dropped below 0.5 before finding the padded face.
+    assert all(th >= 0.5 for _, th in det_obj._det.calls)
+    # Landmarks passed to norm_crop must be shifted back to the unpadded 160x160 image.
+    assert det_obj._face_align.seen[0][0] == (160, 160)
+    assert det_obj._face_align.seen[0][1][0, 0] == pytest.approx(52.0)
+
+    # Case 2: only tiny 0.33 FP exists anywhere -> rejected and falls back cleanly.
+    def _only_tiny_fp(shape, thresh):
+        if thresh >= 0.5:
+            return np.empty((0, 5)), np.empty((0, 5, 2))
+        if shape == (160, 160):
+            return (
+                np.array([[60, 30, 100, 70, 0.33]], dtype=np.float32),
+                np.array([[[72, 42], [88, 42], [80, 52], [74, 62], [86, 62]]], dtype=np.float32),
+            )
+        return np.empty((0, 5)), np.empty((0, 5, 2))
+
+    det_obj._det = _StubDet(_only_tiny_fp)
+    det_obj._face_align = _StubAlign()
+    fb = det_obj.detect_and_align(qr_img, det_thresh=0.5, is_qr=True, qr_low_thresh=0.15, scale_from_native=160 / 60)
+    assert fb.used_fallback
+    assert fb.det_conf is None
+    assert not det_obj._face_align.seen
+
+
+def test_compare_faces_returns_unwarped_qr_preview_on_low_conf_or_fallback() -> None:
+    import base64
+
+    card = _make_textured_face((200, 170, 150), (60, 90, 140), 180, 150)
+    # Distinct rectangular QR photo (60x90) so we can verify aspect ratio is preserved when un-warped.
+    qr = np.full((90, 60, 3), (30, 60, 190), dtype=np.uint8)
+    cv2.rectangle(qr, (10, 15), (50, 75), (220, 200, 180), -1)
+    embs = {"adaface": _MeanColorEmbedder("adaface"), "arcface": _MeanColorEmbedder("arcface")}
+    cfg = _base_config()
+
+    for det in (
+        _FakeDetector(card_ok=True, qr_ok=False),
+        _FakeDetector(card_ok=True, qr_ok=True, qr_conf=0.33, qr_px=40),
+    ):
+        res = compare_faces(card, qr, config=cfg, detector=det, embedders=embs)
+        raw_jpg = base64.b64decode(res["qr_photo"].split(",", 1)[1])
+        thumb = cv2.imdecode(np.frombuffer(raw_jpg, np.uint8), cv2.IMREAD_COLOR)
+        assert thumb is not None
+        # Rectangular QR aspect ratio (h > w) must be preserved instead of a square 112x112 crop.
+        assert thumb.shape[0] > thumb.shape[1]
+
+    # Confident QR detection still returns the 112x112 aligned preview.
+    ok_res = compare_faces(card, qr, config=cfg, detector=_FakeDetector(qr_conf=0.92, qr_px=40), embedders=embs)
+    ok_jpg = base64.b64decode(ok_res["qr_photo"].split(",", 1)[1])
+    ok_thumb = cv2.imdecode(np.frombuffer(ok_jpg, np.uint8), cv2.IMREAD_COLOR)
+    assert ok_thumb is not None and ok_thumb.shape[:2] == (112, 112)

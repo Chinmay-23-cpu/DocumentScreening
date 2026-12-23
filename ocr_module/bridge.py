@@ -307,9 +307,248 @@ def _portrait_preview(raw, front, qr_photo, kind):
     }
 
 
+def _process_request(
+    *,
+    doc_type: str,
+    front: bytes,
+    back: bytes | None,
+    ref_front_bytes: bytes | None,
+    ref_back_bytes: bytes | None,
+    ref_flags: dict,
+    pipe: bool,
+    ref_text_only: bool,
+    local_ref_text: bool,
+) -> tuple[int, dict]:
+    import cv2
+
+    cv2.setNumThreads(2)
+    if ref_text_only:
+        ref_front_img = _decode_ref_bytes(ref_front_bytes)
+        ref_back_img = _decode_ref_bytes(ref_back_bytes)
+        extracted, _, _ = _extract_reference_values(
+            doc_type, ref_front_img, ref_back_img
+        )
+        return 0, {"reference_values": extracted}
+
+    from .api import (
+        _decode_uploaded_image,
+        _run_single_extract,
+        _verify_aadhaar_images,
+    )
+    from .evidence import comparison_values, minimize
+
+    upload_front_img = None
+    upload_qr_photo = None
+    if doc_type == "aadhaar" or back:
+        a = _decode_uploaded_image(front, None)[0]
+        b = _decode_uploaded_image(back, None)[0] if back else None
+        upload_front_img = a
+        raw = _verify_aadhaar_images(
+            a, b, ocr_backend=None, debug_qr=False, return_internal=pipe
+        )
+        upload_qr_photo = raw.pop("_qr_photo_bgr", None)
+    else:
+        raw = _run_single_extract(
+            front, None, ocr_backend=None, debug_qr=False, return_internal=pipe
+        )
+        upload_front_img = raw.pop("_front_image", None)
+        qr_photo_bytes = raw.pop("_qr_photo_bytes", None)
+        upload_qr_photo = _decode_photo_bytes(qr_photo_bytes)
+
+    values = comparison_values(raw) if pipe else {}
+    if pipe:
+        if upload_front_img is None:
+            upload_front_img = _decode_uploaded_image(front, None)[0]
+        portraits = _portrait_preview(raw, upload_front_img, upload_qr_photo, doc_type)
+        if portraits["ocr"] or portraits["qr"]:
+            values["portrait"] = portraits
+        if ref_front_bytes or ref_back_bytes or ref_flags:
+            ref_front_img = _decode_ref_bytes(ref_front_bytes)
+            ref_back_img = _decode_ref_bytes(ref_back_bytes)
+            if local_ref_text:
+                try:
+                    _fill_reference_text(
+                        doc_type, raw, values, ref_front_img, ref_back_img, ref_flags
+                    )
+                except (ValueError, RuntimeError, KeyError, OSError):
+                    pass
+            try:
+                _compare_reference_portraits(
+                    doc_type,
+                    upload_front_img,
+                    upload_qr_photo,
+                    ref_front_img,
+                    ref_back_img,
+                    ref_flags,
+                    raw,
+                    values,
+                )
+            except (ValueError, RuntimeError, KeyError, OSError):
+                pass
+
+    output = minimize(raw)
+    if pipe:
+        output["review_values"] = values
+    return 0, output
+
+
+def _read_exact(stream, size: int) -> bytes | None:
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = stream.read(size - len(buf))
+        if not chunk:
+            if not buf:
+                return None
+            raise EOFError("Truncated framed stream.")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _read_frame_request(stream, max_total: int = 44 * 1024 * 1024 + 1024) -> list[bytes] | None:
+    header = _read_exact(stream, 4)
+    if header is None:
+        return None
+    count = int.from_bytes(header, "big")
+    if count < 1 or count > 8:
+        raise ValueError("Invalid frame count.")
+    chunks: list[bytes] = []
+    total = 4
+    for _ in range(count):
+        len_raw = _read_exact(stream, 4)
+        if len_raw is None:
+            raise EOFError("Truncated chunk header.")
+        size = int.from_bytes(len_raw, "big")
+        total += 4 + size
+        if size < 0 or total > max_total:
+            raise ValueError("Frame size limit exceeded.")
+        body = _read_exact(stream, size) if size else b""
+        if body is None:
+            raise EOFError("Truncated chunk body.")
+        chunks.append(body)
+    return chunks
+
+
+def _write_frame_response(proto_out, payload: dict) -> None:
+    raw = json.dumps(payload, allow_nan=False).encode("utf-8")
+    proto_out.write(len(raw).to_bytes(4, "big") + raw)
+    proto_out.flush()
+
+
+def _warmup_models() -> None:
+    import cv2
+
+    cv2.setNumThreads(2)
+    try:
+        from .ocr_engine import _get_paddle_backend
+
+        _get_paddle_backend("en")._load()
+    except Exception:
+        pass
+    try:
+        from .face_compare import _load_local_models, load_face_config
+
+        _load_local_models(load_face_config())
+    except Exception:
+        pass
+
+
+def _serve_loop() -> int:
+    os.environ["FORGECATCH_PIPE"] = "1"
+    if sys.platform == "linux":
+        import resource
+
+        # Do not set cumulative RLIMIT_CPU in a resident worker; parent enforces per-request timeouts.
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_AS, (12 * 1024**3, 12 * 1024**3))
+
+    # Isolate the binary response pipe from any stray Python or C++ stdout output.
+    proto_fd = os.dup(sys.stdout.fileno())
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    sys.stdout = sys.stderr
+    proto_out = os.fdopen(proto_fd, "wb", buffering=0)
+    stdin_buf = sys.stdin.buffer
+
+    try:
+        while True:
+            chunks = _read_frame_request(stdin_buf)
+            if chunks is None:
+                return 0
+            try:
+                meta = json.loads(chunks[0].decode("utf-8"))
+                op = meta.get("op")
+                if op == "shutdown":
+                    _write_frame_response(proto_out, {"code": 0, "payload": {"ok": True}})
+                    return 0
+                if op == "warmup":
+                    _warmup_models()
+                    _write_frame_response(proto_out, {"code": 0, "payload": {"ok": True}})
+                    continue
+                if op == "ref_text":
+                    doc_type = meta.get("doc_type")
+                    if doc_type not in ("pan", "aadhaar"):
+                        _write_frame_response(proto_out, {"code": 2, "payload": {"error": "Check document type."}})
+                        continue
+                    ref_front_bytes = chunks[1] or None if len(chunks) > 1 else None
+                    ref_back_bytes = chunks[2] or None if len(chunks) > 2 else None
+                    code, payload = _process_request(
+                        doc_type=doc_type,
+                        front=b"",
+                        back=None,
+                        ref_front_bytes=ref_front_bytes,
+                        ref_back_bytes=ref_back_bytes,
+                        ref_flags={},
+                        pipe=True,
+                        ref_text_only=True,
+                        local_ref_text=False,
+                    )
+                    _write_frame_response(proto_out, {"code": code, "payload": payload})
+                    continue
+                if op == "verify":
+                    doc_type = meta.get("doc_type")
+                    if doc_type not in ("pan", "aadhaar"):
+                        _write_frame_response(proto_out, {"code": 2, "payload": {"error": "Check document type."}})
+                        continue
+                    front = chunks[1] if len(chunks) > 1 else b""
+                    back = (chunks[2] or None) if len(chunks) > 2 else None
+                    ref_front_bytes = (chunks[3] or None) if len(chunks) > 3 else None
+                    ref_back_bytes = (chunks[4] or None) if len(chunks) > 4 else None
+                    ref_flags = (
+                        json.loads(chunks[5].decode("utf-8"))
+                        if len(chunks) > 5 and chunks[5]
+                        else {}
+                    )
+                    code, payload = _process_request(
+                        doc_type=doc_type,
+                        front=front,
+                        back=back,
+                        ref_front_bytes=ref_front_bytes,
+                        ref_back_bytes=ref_back_bytes,
+                        ref_flags=ref_flags,
+                        pipe=True,
+                        ref_text_only=False,
+                        local_ref_text=bool(meta.get("local_ref_text", True)),
+                    )
+                    _write_frame_response(proto_out, {"code": code, "payload": payload})
+                    continue
+                _write_frame_response(proto_out, {"code": 2, "payload": {"error": "Unsupported op."}})
+            except Exception as exc:
+                if getattr(exc, "status_code", None) in (400, 422):
+                    _write_frame_response(proto_out, {"code": 2, "payload": {"error": "Check document type."}})
+                else:
+                    _write_frame_response(proto_out, {"code": 1, "payload": {"error": "Processing failed."}})
+    except (EOFError, BrokenPipeError, OSError):
+        return 0
+    finally:
+        try:
+            proto_out.close()
+        except OSError:
+            pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--pipe", action="store_true")
+    parser.add_argument("--server", action="store_true")
     parser.add_argument("--with-refs", action="store_true")
     parser.add_argument("--ref-text-only", action="store_true")
     parser.add_argument("--front", type=Path)
@@ -320,6 +559,9 @@ def main(argv=None):
     def error(message):
         print(json.dumps({"error": message}))
         return 2
+
+    if args.server:
+        return _serve_loop()
 
     try:
         ref_front_bytes = ref_back_bytes = None
@@ -336,17 +578,9 @@ def main(argv=None):
                 chunks = _read_framed_chunks(sys.stdin.buffer)
                 ref_front_bytes = chunks[0] or None if len(chunks) > 0 else None
                 ref_back_bytes = chunks[1] or None if len(chunks) > 1 else None
-                import cv2
-
-                cv2.setNumThreads(2)
-                ref_front_img = _decode_ref_bytes(ref_front_bytes)
-                ref_back_img = _decode_ref_bytes(ref_back_bytes)
-                extracted, _, _ = _extract_reference_values(
-                    args.doc_type, ref_front_img, ref_back_img
-                )
-                print(json.dumps({"reference_values": extracted}, allow_nan=False))
-                return 0
-            if args.with_refs:
+                front = b""
+                back = None
+            elif args.with_refs:
                 chunks = _read_framed_chunks(sys.stdin.buffer)
                 front = chunks[0]
                 back = chunks[1] or None
@@ -365,71 +599,20 @@ def main(argv=None):
                 return error("PAN requires only one image.")
             front = args.front.read_bytes()
             back = args.back.read_bytes() if args.back else None
-        import cv2
 
-        cv2.setNumThreads(2)
-        from .api import (
-            _decode_uploaded_image,
-            _run_single_extract,
-            _verify_aadhaar_images,
+        code, output = _process_request(
+            doc_type=args.doc_type,
+            front=front,
+            back=back,
+            ref_front_bytes=ref_front_bytes,
+            ref_back_bytes=ref_back_bytes,
+            ref_flags=ref_flags,
+            pipe=args.pipe,
+            ref_text_only=args.ref_text_only,
+            local_ref_text=os.getenv("LOCAL_REFERENCE_TEXT") == "1",
         )
-        from .evidence import comparison_values, minimize
-
-        upload_front_img = None
-        upload_qr_photo = None
-        if args.doc_type == "aadhaar" or back:
-            a = _decode_uploaded_image(front, None)[0]
-            b = _decode_uploaded_image(back, None)[0] if back else None
-            upload_front_img = a
-            raw = _verify_aadhaar_images(
-                a, b, ocr_backend=None, debug_qr=False, return_internal=args.pipe
-            )
-            upload_qr_photo = raw.pop("_qr_photo_bgr", None)
-        else:
-            raw = _run_single_extract(
-                front, None, ocr_backend=None, debug_qr=False, return_internal=args.pipe
-            )
-            qr_photo_bytes = raw.pop("_qr_photo_bytes", None)
-            upload_qr_photo = _decode_photo_bytes(qr_photo_bytes)
-
-        values = comparison_values(raw) if args.pipe else {}
-        if args.pipe:
-            if upload_front_img is None:
-                upload_front_img = _decode_uploaded_image(front, None)[0]
-            portraits = _portrait_preview(raw, upload_front_img, upload_qr_photo, args.doc_type)
-            if portraits["ocr"] or portraits["qr"]:
-                values["portrait"] = portraits
-            if ref_front_bytes or ref_back_bytes or ref_flags:
-                ref_front_img = _decode_ref_bytes(ref_front_bytes)
-                ref_back_img = _decode_ref_bytes(ref_back_bytes)
-                if upload_front_img is None:
-                    upload_front_img = _decode_uploaded_image(front, None)[0]
-                if os.getenv("LOCAL_REFERENCE_TEXT") == "1":
-                    try:
-                        _fill_reference_text(
-                            args.doc_type, raw, values, ref_front_img, ref_back_img, ref_flags
-                        )
-                    except (ValueError, RuntimeError, KeyError, OSError):
-                        pass
-                try:
-                    _compare_reference_portraits(
-                        args.doc_type,
-                        upload_front_img,
-                        upload_qr_photo,
-                        ref_front_img,
-                        ref_back_img,
-                        ref_flags,
-                        raw,
-                        values,
-                    )
-                except (ValueError, RuntimeError, KeyError, OSError):
-                    pass
-
-        output = minimize(raw)
-        if args.pipe:
-            output["review_values"] = values
         print(json.dumps(output, allow_nan=False))
-        return 0
+        return code
     except Exception as exc:
         if getattr(exc, "status_code", None) in (400, 422):
             return error("Check document type.")

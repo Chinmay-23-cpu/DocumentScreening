@@ -193,18 +193,73 @@ def _encode_thumbnail_data_url(image: np.ndarray | None, max_side: int = 160) ->
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
 
+def _default_ort_threads() -> int:
+    raw = os.getenv("FORGECATCH_ORT_THREADS")
+    if raw and raw.isdigit():
+        return max(1, min(16, int(raw)))
+    return min(6, max(2, (os.cpu_count() or 4) // 2))
+
+
 def _cpu_model(path: Path):
-    # Bound inference threads so the detector and embedder do not starve OCR,
-    # and keep InsightFace's provider banner off stdout.
+    # Use P-core-friendly thread count and keep InsightFace's provider banner off stdout.
     import contextlib
     import sys
     from insightface.model_zoo.model_zoo import ModelRouter
     import onnxruntime as ort
     options = ort.SessionOptions()
-    options.intra_op_num_threads = 2
+    options.intra_op_num_threads = _default_ort_threads()
     options.inter_op_num_threads = 1
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     with contextlib.redirect_stdout(sys.stderr):
         return ModelRouter(str(path)).get_model(sess_options=options, providers=["CPUExecutionProvider"])
+
+
+def _is_plausible_qr_detection(
+    bbox: BBox,
+    kps: np.ndarray,
+    orig_w: int,
+    orig_h: int,
+    conf: float | None,
+    det_thresh: float,
+) -> bool:
+    """Reject tiny or degenerate landmark false positives inside QR portrait crops."""
+    bw = bbox[2] - bbox[0]
+    bh = bbox[3] - bbox[1]
+    if bw < 1 or bh < 1:
+        return False
+    min_orig = float(max(1, min(orig_h, orig_w)))
+    min_ratio = float(min(bw, bh)) / min_orig
+    # Low-confidence retries must span a realistic fraction of a portrait crop so a
+    # patch around an eye or cheek is never blown up via norm_crop.
+    min_required = 0.40 if (conf is None or conf < det_thresh) else 0.25
+    if min_ratio < min_required:
+        return False
+    pts = np.asarray(kps, dtype=np.float32)
+    if pts.shape != (5, 2) or not np.all(np.isfinite(pts)):
+        return False
+    if (
+        np.any(pts[:, 0] < -0.25 * orig_w)
+        or np.any(pts[:, 0] > 1.25 * orig_w)
+        or np.any(pts[:, 1] < -0.25 * orig_h)
+        or np.any(pts[:, 1] > 1.25 * orig_h)
+    ):
+        return False
+    eye_dist = float(np.linalg.norm(pts[1] - pts[0]))
+    if eye_dist < 0.12 * min_orig or eye_dist < 0.18 * float(bw):
+        return False
+    return True
+
+
+def _qr_display_image(
+    qr_aligned: AlignedFace,
+    qr_upscaled: np.ndarray,
+    qr_quality: dict[str, Any],
+) -> np.ndarray:
+    """Return the aligned face when reliable, else the un-warped extracted QR portrait."""
+    reasons = set(qr_quality.get("reasons") or ())
+    if qr_aligned.used_fallback or "LOW_DET_CONF" in reasons or "SMALL_FACE" in reasons:
+        return qr_upscaled
+    return qr_aligned.aligned_112 if qr_aligned.aligned_112 is not None else qr_upscaled
 
 
 class SCRFDDetector:
@@ -218,6 +273,46 @@ class SCRFDDetector:
         self._det.prepare(ctx_id=-1, input_size=det_size, det_thresh=0.5)
         self._det_size = det_size
 
+    def _collect_candidates(
+        self,
+        candidate: np.ndarray,
+        thresh: float,
+        pad_offset: int,
+        orig_w: int,
+        orig_h: int,
+        *,
+        is_qr: bool,
+        det_thresh: float,
+    ) -> list[tuple[float, float, BBox, np.ndarray]]:
+        """Run SCRFD on one candidate image and return (conf, area, bbox, kps) tuples."""
+        self._det.det_thresh = float(thresh)
+        bboxes, kpss = self._det.detect(candidate, max_num=0, metric="default")
+        if bboxes is None or len(bboxes) == 0 or kpss is None or len(kpss) == 0:
+            return []
+        accepted: list[tuple[float, float, BBox, np.ndarray]] = []
+        for raw_box, raw_kps in zip(bboxes, kpss, strict=False):
+            box = raw_box.copy()
+            kps = raw_kps.copy()
+            conf = float(box[4]) if len(box) > 4 else None
+            if pad_offset > 0:
+                box[:4] -= float(pad_offset)
+                kps -= float(pad_offset)
+            bbox: BBox = (
+                max(0, int(round(box[0]))),
+                max(0, int(round(box[1]))),
+                min(orig_w, int(round(box[2]))),
+                min(orig_h, int(round(box[3]))),
+            )
+            if is_qr and not _is_plausible_qr_detection(
+                bbox, kps, orig_w, orig_h, conf, det_thresh
+            ):
+                continue
+            area = float(max(0, bbox[2] - bbox[0]) * max(0, bbox[3] - bbox[1]))
+            if area <= 0.0:
+                continue
+            accepted.append((conf if conf is not None else 0.0, area, bbox, kps))
+        return accepted
+
     def detect_and_align(
         self,
         image: np.ndarray,
@@ -228,40 +323,73 @@ class SCRFDDetector:
         scale_from_native: float = 1.0,
     ) -> AlignedFace:
         """Detect face bbox + 5 landmarks and warp via norm_crop to 112x112."""
-        attempts: list[tuple[np.ndarray, float, int]] = [(image, det_thresh, 0)]
-        if is_qr:
-            pad = max(24, int(max(image.shape[:2]) * 0.25))
-            padded = cv2.copyMakeBorder(
-                image, pad, pad, pad, pad, cv2.BORDER_REPLICATE
-            )
-            attempts.append((image, qr_low_thresh, 0))
-            attempts.append((padded, qr_low_thresh, pad))
-
         orig_h, orig_w = image.shape[:2]
-        for candidate, thresh, pad_offset in attempts:
-            self._det.det_thresh = float(thresh)
-            bboxes, kpss = self._det.detect(candidate, max_num=0, metric="default")
-            if bboxes is None or len(bboxes) == 0 or kpss is None or len(kpss) == 0:
-                continue
-            areas = (bboxes[:, 2] - bboxes[:, 0]) * (bboxes[:, 3] - bboxes[:, 1])
-            best_idx = int(np.argmax(areas))
-            box = bboxes[best_idx].copy()
-            kps = kpss[best_idx].copy()
-            conf = float(box[4]) if len(box) > 4 else None
-
-            if pad_offset > 0:
-                box[:4] -= float(pad_offset)
-                kps -= float(pad_offset)
-
-            bbox: BBox = (
-                max(0, int(round(box[0]))),
-                max(0, int(round(box[1]))),
-                min(orig_w, int(round(box[2]))),
-                min(orig_h, int(round(box[3]))),
+        candidates: list[tuple[np.ndarray, int]] = [(image, 0)]
+        if is_qr:
+            pad_25 = max(24, int(max(orig_h, orig_w) * 0.25))
+            pad_50 = max(48, int(max(orig_h, orig_w) * 0.50))
+            border_val = 255 if image.ndim == 2 else (255, 255, 255)
+            # Tightly-cropped QR headshots often fail unpadded at det_thresh; padding
+            # at full threshold restores the face before any low-threshold retry runs.
+            candidates.extend(
+                [
+                    (
+                        cv2.copyMakeBorder(
+                            image, pad_50, pad_50, pad_50, pad_50, cv2.BORDER_CONSTANT, value=border_val
+                        ),
+                        pad_50,
+                    ),
+                    (
+                        cv2.copyMakeBorder(image, pad_50, pad_50, pad_50, pad_50, cv2.BORDER_REPLICATE),
+                        pad_50,
+                    ),
+                    (
+                        cv2.copyMakeBorder(image, pad_25, pad_25, pad_25, pad_25, cv2.BORDER_REPLICATE),
+                        pad_25,
+                    ),
+                ]
             )
-            # Align from original image (never from a solid-color padded canvas).
+
+        best: tuple[float, float, BBox, np.ndarray] | None = None
+        for candidate, pad_offset in candidates:
+            hits = self._collect_candidates(
+                candidate,
+                det_thresh,
+                pad_offset,
+                orig_w,
+                orig_h,
+                is_qr=is_qr,
+                det_thresh=det_thresh,
+            )
+            if hits:
+                key = (lambda h: (h[0], h[1])) if is_qr else (lambda h: (h[1], h[0]))
+                best = max(hits, key=key)
+                break
+
+        if best is None and is_qr and qr_low_thresh < det_thresh:
+            low_hits: list[tuple[float, float, BBox, np.ndarray]] = []
+            for candidate, pad_offset in candidates:
+                low_hits.extend(
+                    self._collect_candidates(
+                        candidate,
+                        qr_low_thresh,
+                        pad_offset,
+                        orig_w,
+                        orig_h,
+                        is_qr=True,
+                        det_thresh=det_thresh,
+                    )
+                )
+            if low_hits:
+                best = max(low_hits, key=lambda h: (h[0], h[1]))
+
+        if best is not None:
+            conf, _area, bbox, kps = best
+            # Align from original image (never from a padded canvas).
             aligned = self._face_align.norm_crop(image, landmark=kps, image_size=112)
-            det_min_px = int(round(min(bbox[2] - bbox[0], bbox[3] - bbox[1]) / max(1e-6, scale_from_native)))
+            det_min_px = int(
+                round(min(bbox[2] - bbox[0], bbox[3] - bbox[1]) / max(1e-6, scale_from_native))
+            )
             return AlignedFace(
                 aligned_112=aligned,
                 bbox=bbox,
@@ -273,7 +401,7 @@ class SCRFDDetector:
 
         if is_qr:
             crop, bbox = _centered_square_crop(image, size=112)
-            native_px = int(round(min(image.shape[:2]) / max(1e-6, scale_from_native)))
+            native_px = int(round(min(orig_h, orig_w) / max(1e-6, scale_from_native)))
             return AlignedFace(
                 aligned_112=crop,
                 bbox=bbox,
@@ -326,8 +454,9 @@ class AdaFaceEmbedder:
             import onnxruntime as ort  # type: ignore[import-not-found]
 
             options = ort.SessionOptions()
-            options.intra_op_num_threads = 2
+            options.intra_op_num_threads = _default_ort_threads()
             options.inter_op_num_threads = 1
+            options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             self._session = ort.InferenceSession(
                 str(onnx_path),
                 sess_options=options,
@@ -478,42 +607,109 @@ def _maybe_restore_qr_face(qr_img: np.ndarray, cfg: dict[str, Any]) -> tuple[np.
     return None, "RESTORATION_FAILED"
 
 
+def _is_clear_decision(
+    per_model: dict[str, float],
+    combined: float,
+    eff_high: float,
+    eff_low: float,
+    clear_margin: float,
+) -> bool:
+    if not per_model:
+        return False
+    if combined >= eff_high + clear_margin and all(s >= eff_high for s in per_model.values()):
+        return True
+    if combined <= eff_low - clear_margin and all(s <= eff_low for s in per_model.values()):
+        return True
+    return False
+
+
+def _weighted_combined(per_model: dict[str, float], weights: dict[str, float]) -> float:
+    total_w = sum(weights.values()) or 1.0
+    return float(sum(per_model[k] * (weights[k] / total_w) for k in per_model))
+
+
 def _score_models(
     card_orig_112: np.ndarray,
-    card_degr_112: np.ndarray,
+    card_degr_112: np.ndarray | None,
     qr_aligned_112: np.ndarray,
     embedders: dict[str, FaceEmbedder],
     models_cfg: dict[str, Any],
+    *,
+    degrade_fn: Any | None = None,
+    eff_high: float | None = None,
+    eff_low: float | None = None,
+    fast_path: bool = False,
+    clear_margin: float = 0.08,
 ) -> tuple[float | None, float | None, float | None, dict[str, str]]:
-    """Run all available models with flip augmentation, keeping max(orig, degraded)."""
+    """Score models, using a single unflipped pass on clear scores when fast_path=True."""
+    if not embedders:
+        return None, None, None, {}
+
+    weights = {
+        name: float(models_cfg.get(name, {}).get("weight", 1.0))
+        for name in embedders
+    }
+    use_fast = fast_path and eff_high is not None and eff_low is not None
+
+    if use_fast:
+        qr_orig_embs: dict[str, np.ndarray] = {}
+        card_orig_embs: dict[str, np.ndarray] = {}
+        fast_scores: dict[str, float] = {}
+        for name, emb_model in embedders.items():
+            q_emb = _l2_normalize(emb_model.embed(qr_aligned_112))
+            c_emb = _l2_normalize(emb_model.embed(card_orig_112))
+            qr_orig_embs[name] = q_emb
+            card_orig_embs[name] = c_emb
+            fast_scores[name] = _cosine_similarity(c_emb, q_emb)
+        fast_combined = _weighted_combined(fast_scores, weights)
+        if _is_clear_decision(fast_scores, fast_combined, float(eff_high), float(eff_low), clear_margin):
+            return (
+                round(fast_scores["adaface"], 4) if "adaface" in fast_scores else None,
+                round(fast_scores["arcface"], 4) if "arcface" in fast_scores else None,
+                round(fast_combined, 4),
+                {name: "original_fast" for name in fast_scores},
+            )
+    else:
+        qr_orig_embs = {}
+        card_orig_embs = {}
+
+    if card_degr_112 is None and degrade_fn is not None:
+        card_degr_112 = degrade_fn()
+
     per_model: dict[str, float] = {}
     variant_used: dict[str, str] = {}
-    weights: dict[str, float] = {}
+    flipped_qr = cv2.flip(qr_aligned_112, 1)
+    flipped_card = cv2.flip(card_orig_112, 1)
 
     for name, emb_model in embedders.items():
-        qr_emb = embed_with_flip(emb_model, qr_aligned_112)
-        orig_emb = embed_with_flip(emb_model, card_orig_112)
-        degr_emb = embed_with_flip(emb_model, card_degr_112)
+        if name in qr_orig_embs:
+            q_flip = _l2_normalize(emb_model.embed(flipped_qr))
+            qr_emb = _l2_normalize(qr_orig_embs[name] + q_flip)
+            c_flip = _l2_normalize(emb_model.embed(flipped_card))
+            orig_emb = _l2_normalize(card_orig_embs[name] + c_flip)
+        else:
+            qr_emb = embed_with_flip(emb_model, qr_aligned_112)
+            orig_emb = embed_with_flip(emb_model, card_orig_112)
 
         sim_orig = _cosine_similarity(orig_emb, qr_emb)
-        sim_degr = _cosine_similarity(degr_emb, qr_emb)
+        if card_degr_112 is not None:
+            degr_emb = embed_with_flip(emb_model, card_degr_112)
+            sim_degr = _cosine_similarity(degr_emb, qr_emb)
+        else:
+            sim_degr = -2.0
+
         if sim_degr >= sim_orig:
             per_model[name] = sim_degr
             variant_used[name] = "degraded"
         else:
             per_model[name] = sim_orig
             variant_used[name] = "original"
-        weights[name] = float(models_cfg.get(name, {}).get("weight", 1.0))
 
-    if not per_model:
-        return None, None, None, variant_used
-
-    total_w = sum(weights.values()) or 1.0
-    combined = sum(per_model[k] * (weights[k] / total_w) for k in per_model)
+    combined = _weighted_combined(per_model, weights)
     return (
         round(per_model["adaface"], 4) if "adaface" in per_model else None,
         round(per_model["arcface"], 4) if "arcface" in per_model else None,
-        round(float(combined), 4),
+        round(combined, 4),
         variant_used,
     )
 
@@ -571,6 +767,7 @@ def compare_faces(
     detector: Any | None = None,
     embedders: dict[str, FaceEmbedder] | None = None,
     debug_qr: bool | None = None,
+    precomputed_card_aligned: AlignedFace | None = None,
 ) -> dict[str, Any]:
     """Compare card portrait vs QR-embedded portrait with alignment and domain matching."""
     cfg = config if config is not None else load_face_config(config_path)
@@ -605,7 +802,9 @@ def compare_faces(
     arc_cfg = models_cfg.get("arcface", {})
     dom_cfg = cfg.get("domain_matching", {})
     qual_cfg = cfg.get("quality", {})
-    thr_cfg = cfg.get("thresholds", {})
+    fast_cfg = cfg.get("fast_path") or {}
+    fast_enabled = bool(fast_cfg.get("enabled", True))
+    clear_margin = float(fast_cfg.get("clear_margin", 0.08))
 
     if detector is None:
         quality_flags.append("DETECTOR_UNAVAILABLE")
@@ -633,7 +832,11 @@ def compare_faces(
     det_thresh = float(arc_cfg.get("det_thresh", 0.5))
     qr_low_thresh = float(arc_cfg.get("qr_low_det_thresh", 0.15))
 
-    card_aligned = detector.detect_and_align(card_image, det_thresh=det_thresh, is_qr=False)
+    card_aligned = (
+        precomputed_card_aligned
+        if precomputed_card_aligned is not None
+        else detector.detect_and_align(card_image, det_thresh=det_thresh, is_qr=False)
+    )
     if card_aligned.aligned_112 is None:
         quality_flags.append("CARD_FACE_NOT_FOUND")
         return {
@@ -686,14 +889,8 @@ def compare_faces(
         card_aligned.aligned_112, card_aligned.native_face_px, card_aligned.det_conf, qual_cfg
     )
 
-    # Step 4: Domain-matched degraded copy of aligned card face.
-    card_degraded = make_degraded_card_face(
-        card_aligned.aligned_112,
-        qr_aligned.native_face_px,
-        jpeg_quality=int(dom_cfg.get("degrade_jpeg_quality", 65)),
-    )
-
-    # Step 5: Model inference (AdaFace + ArcFace, flip augmentation, max(orig, degraded)).
+    # Step 4: Model inference (fast single unflipped pass on clear scores; escalate to
+    # flip augmentation + domain-matched degraded card copy only when borderline).
     if not embedders:
         quality_flags.append("NO_RECOGNITION_MODEL")
         return {
@@ -706,20 +903,39 @@ def compare_faces(
             "variant_used": {},
             "quality": {"qr": qr_quality, "card": card_quality},
             "card_photo": _encode_thumbnail_data_url(card_aligned.aligned_112),
-            "qr_photo": _encode_thumbnail_data_url(qr_aligned.aligned_112),
+            "qr_photo": _encode_thumbnail_data_url(_qr_display_image(qr_aligned, qr_upscaled, qr_quality)),
             "note": "No local face recognition model available; similarity not computed.",
         }
 
+    t_high, t_low, margin, model_key, thr_source = _resolve_thresholds(cfg, list(embedders.keys()))
+    eff_high = min(1.0, t_high + margin) if qr_quality["low_quality"] else t_high
+    eff_low = max(-1.0, t_low - margin) if qr_quality["low_quality"] else t_low
+
+    degrade_fn = lambda: make_degraded_card_face(
+        card_aligned.aligned_112,
+        qr_aligned.native_face_px,
+        jpeg_quality=int(dom_cfg.get("degrade_jpeg_quality", 65)),
+    )
     s_ada, s_arc, combined, variant_used = _score_models(
-        card_aligned.aligned_112, card_degraded, qr_aligned.aligned_112, embedders, models_cfg
+        card_aligned.aligned_112,
+        None,
+        qr_aligned.aligned_112,
+        embedders,
+        models_cfg,
+        degrade_fn=degrade_fn,
+        eff_high=eff_high,
+        eff_low=eff_low,
+        fast_path=fast_enabled,
+        clear_margin=clear_margin,
     )
 
-    # Step 6: Optional restoration experiment (OFF by default).
+    # Step 5: Optional restoration experiment (OFF by default).
     restoration_info: dict[str, Any] | None = None
     restored_qr, rest_err = _maybe_restore_qr_face(qr_aligned.aligned_112, cfg)
     if rest_err:
         quality_flags.append(rest_err)
     elif restored_qr is not None:
+        card_degraded = degrade_fn()
         r_ada, r_arc, r_comb, r_var = _score_models(
             card_aligned.aligned_112, card_degraded, restored_qr, embedders, models_cfg
         )
@@ -732,8 +948,7 @@ def compare_faces(
         s_ada, s_arc, combined, variant_used = r_ada, r_arc, r_comb, r_var
         quality_flags.append("RESTORATION_APPLIED")
 
-    # Step 7: Decision logic with model-matched T_high/T_low and low-quality band widening.
-    t_high, t_low, margin, model_key, thr_source = _resolve_thresholds(cfg, list(embedders.keys()))
+    # Step 6: Decision logic with model-matched T_high/T_low and low-quality band widening.
     status, eff_high, eff_low = _decide_status(
         combined, t_high, t_low, margin, bool(qr_quality["low_quality"])
     )
@@ -759,7 +974,7 @@ def compare_faces(
         "scale": round(qr_scale, 3),
         "aligned_size": 112,
         "card_photo": _encode_thumbnail_data_url(card_aligned.aligned_112),
-        "qr_photo": _encode_thumbnail_data_url(qr_aligned.aligned_112),
+        "qr_photo": _encode_thumbnail_data_url(_qr_display_image(qr_aligned, qr_upscaled, qr_quality)),
         "note": "Similarity signal only; combine with OCR/QR checks. Never a standalone forgery verdict.",
     }
     if restoration_info is not None:
@@ -894,21 +1109,10 @@ def compare_face_pair(
             "status": "UNCERTAIN",
             "abstention_reason": "NO_RECOGNITION_MODEL",
             "quality_flags": quality_flags,
-            "photo_b": _encode_thumbnail_data_url(aligned_b.aligned_112),
+            "photo_b": _encode_thumbnail_data_url(
+                proc_b if (is_qr and aligned_b.used_fallback) else aligned_b.aligned_112
+            ),
         }
-
-    per_model: dict[str, float] = {}
-    weights: dict[str, float] = {}
-    for name, emb_model in embedders.items():
-        ea = embed_with_flip(emb_model, aligned_a.aligned_112)
-        eb = embed_with_flip(emb_model, aligned_b.aligned_112)
-        per_model[name] = _cosine_similarity(ea, eb)
-        weights[name] = float(models_cfg.get(name, {}).get("weight", 1.0))
-
-    total_w = sum(weights.values()) or 1.0
-    combined = round(float(sum(per_model[k] * (weights[k] / total_w) for k in per_model)), 4)
-    s_ada = round(per_model["adaface"], 4) if "adaface" in per_model else None
-    s_arc = round(per_model["arcface"], 4) if "arcface" in per_model else None
 
     qual_a = estimate_quality(image_a if is_qr else aligned_a.aligned_112, aligned_a.native_face_px, aligned_a.det_conf, qual_cfg)
     qual_b = estimate_quality(image_b if is_qr else aligned_b.aligned_112, aligned_b.native_face_px, aligned_b.det_conf, qual_cfg)
@@ -917,6 +1121,20 @@ def compare_face_pair(
         quality_flags.append("LOW_QR_QUALITY")
 
     t_high, t_low, margin, model_key, thr_source = _resolve_thresholds(cfg, list(embedders.keys()))
+    eff_high = min(1.0, t_high + margin) if low_q else t_high
+    eff_low = max(-1.0, t_low - margin) if low_q else t_low
+    fast_cfg = cfg.get("fast_path") or {}
+    s_ada, s_arc, combined, _variant_used = _score_models(
+        aligned_a.aligned_112,
+        None,
+        aligned_b.aligned_112,
+        embedders,
+        models_cfg,
+        eff_high=eff_high,
+        eff_low=eff_low,
+        fast_path=bool(fast_cfg.get("enabled", True)),
+        clear_margin=float(fast_cfg.get("clear_margin", 0.08)),
+    )
     status, eff_high, eff_low = _decide_status(combined, t_high, t_low, margin, low_q)
     if aligned_a.used_fallback or aligned_b.used_fallback:
         status = "UNCERTAIN"
@@ -934,6 +1152,10 @@ def compare_face_pair(
         "quality_flags": quality_flags,
         "thresholds_used": {"T_high": round(eff_high, 4), "T_low": round(eff_low, 4)},
         "aligned_size": 112,
-        "photo_a": _encode_thumbnail_data_url(aligned_a.aligned_112),
-        "photo_b": _encode_thumbnail_data_url(aligned_b.aligned_112),
+        "photo_a": _encode_thumbnail_data_url(
+            _qr_display_image(aligned_a, proc_a, qual_a) if is_qr else aligned_a.aligned_112
+        ),
+        "photo_b": _encode_thumbnail_data_url(
+            _qr_display_image(aligned_b, proc_b, qual_b) if is_qr else aligned_b.aligned_112
+        ),
     }

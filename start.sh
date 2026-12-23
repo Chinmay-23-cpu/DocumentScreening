@@ -113,5 +113,6 @@ if [ "${FORGECATCH_IN_TERMINAL:-0}" = "1" ] && [ -z "${FORGECATCH_NO_BROWSER:-}"
   ) &
 fi
 
+export SCREENING_PREWARM_OCR="${SCREENING_PREWARM_OCR:-1}"
 echo "Starting ForgeCatch at http://${HOST}:${PORT}"
 exec .venv/bin/python -m uvicorn screening.api:app --host "$HOST" --port "$PORT" --no-access-log

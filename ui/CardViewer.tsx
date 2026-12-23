@@ -356,6 +356,10 @@ export function CardViewer({
   const flatImgRef = useRef<HTMLImageElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const calloutRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const calloutSizesRef = useRef<{ w: number; h: number }[]>([]);
+  const maxPillHRef = useRef(0);
+  const scheduleRenderRef = useRef<() => void>(() => undefined);
+  const lastOverlayShownRef = useRef<boolean | null>(null);
   const lineHaloRefs = useRef<(SVGLineElement | null)[]>([]);
   const lineRefs = useRef<(SVGLineElement | null)[]>([]);
   const headRefs = useRef<(SVGPolygonElement | null)[]>([]);
@@ -396,12 +400,36 @@ export function CardViewer({
     frontMarksRef.current = resolvedFrontMarks;
     hasFrontCalloutsRef.current = hasFrontCallouts;
     alteredRef.current = Boolean(altered);
+    const measure = () => {
+      let maxH = 0;
+      const next: { w: number; h: number }[] = [];
+      for (let i = 0; i < resolvedFrontMarks.length; i++) {
+        const btn = calloutRefs.current[i];
+        const w = btn?.offsetWidth || 160;
+        const h = btn?.offsetHeight || 42;
+        if (h > maxH) maxH = h;
+        next.push({ w, h });
+      }
+      calloutSizesRef.current = next;
+      maxPillHRef.current = maxH;
+      scheduleRenderRef.current();
+    };
+    measure();
+    if (!hasFrontCallouts || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    for (let i = 0; i < resolvedFrontMarks.length; i++) {
+      const btn = calloutRefs.current[i];
+      if (btn) ro.observe(btn);
+    }
+    return () => ro.disconnect();
   }, [resolvedFrontMarks, hasFrontCallouts, altered]);
 
   const applyExternalLayout = useCallback((results: PlacedExternalCallout[], facingFront: boolean) => {
     const overlay = overlayRef.current;
     if (!overlay) return;
     const shown = facingFront && results.length > 0;
+    if (!shown && lastOverlayShownRef.current === false) return;
+    lastOverlayShownRef.current = shown;
     const nextAttr = shown ? "true" : "false";
     if (overlay.dataset.facingFront !== nextAttr) {
       overlay.dataset.facingFront = nextAttr;
@@ -454,15 +482,18 @@ export function CardViewer({
   function scale(z: number) {
     pose.current.z = clamp(z, 0.6, 4);
     setZoom(pose.current.z);
+    scheduleRenderRef.current();
   }
   function animate(value: boolean) {
     pose.current.auto = value;
     setMoving(value);
+    scheduleRenderRef.current();
   }
   function turn(to: string) {
     manualTurn.current = false;
     pose.current.x = 0;
     pose.current.y = to === "back" ? Math.PI : 0;
+    scheduleRenderRef.current();
     onSide(to);
   }
   useEffect(() => {
@@ -471,6 +502,7 @@ export function CardViewer({
       return;
     }
     pose.current.y = isBack ? Math.PI : 0;
+    scheduleRenderRef.current();
   }, [isBack]);
   useEffect(() => {
     const el = host.current!;
@@ -535,16 +567,6 @@ export function CardViewer({
     const key = new THREE.DirectionalLight(0xfffafa, 1.05);
     key.position.set(-2, 3, 5);
     scene.add(key);
-    const resize = new ResizeObserver(() => {
-      const w = el.clientWidth,
-        h = el.clientHeight;
-      if (w && h) {
-        renderer.setSize(w, h);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-      }
-    });
-    resize.observe(el);
 
     const frontNormal = new THREE.Vector3();
     const toCamera = new THREE.Vector3();
@@ -558,7 +580,27 @@ export function CardViewer({
     };
 
     let frame = 0;
+    let disposed = false;
+    function schedule() {
+      if (disposed || frame) return;
+      frame = requestAnimationFrame(render);
+    }
+    scheduleRenderRef.current = schedule;
+
+    const resize = new ResizeObserver(() => {
+      const w = el.clientWidth,
+        h = el.clientHeight;
+      if (w && h) {
+        renderer.setSize(w, h);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        schedule();
+      }
+    });
+    resize.observe(el);
+
     function render(t: number) {
+      frame = 0;
       const p = pose.current,
         r = aspect.current;
       const vw = el.clientWidth;
@@ -572,14 +614,7 @@ export function CardViewer({
         if (el.dataset.compact !== compactAttr) {
           el.dataset.compact = compactAttr;
         }
-        const marksCount = frontMarksRef.current.length;
-        let maxPillH = 0;
-        if (compact) {
-          for (let i = 0; i < marksCount; i++) {
-            const h = calloutRefs.current[i]?.offsetHeight || 0;
-            if (h > maxPillH) maxPillH = h;
-          }
-        }
+        const maxPillH = compact ? maxPillHRef.current : 0;
         const gutterX = compact ? 18 : clamp(vw * 0.25, 182, 256);
         const gutterY = compact
           ? clamp(Math.max(76, maxPillH + 22), 76, vh * 0.32)
@@ -594,8 +629,18 @@ export function CardViewer({
       card.scale.set(size * r, size, size);
       const drift = p.auto ? Math.sin(t / 1800) * 0.14 : 0;
       const ease = reduced() ? 1 : 0.14;
-      card.rotation.y += (p.y + drift - card.rotation.y) * ease;
-      card.rotation.x += (p.x + drift * 0.34 - card.rotation.x) * ease;
+      const targetY = p.y + drift;
+      const targetX = p.x + drift * 0.34;
+      const dy = targetY - card.rotation.y;
+      const dx = targetX - card.rotation.x;
+      card.rotation.y += dy * ease;
+      card.rotation.x += dx * ease;
+      const settled =
+        !p.auto && Math.abs(dy * (1 - ease)) < 1e-4 && Math.abs(dx * (1 - ease)) < 1e-4;
+      if (settled) {
+        card.rotation.y = targetY;
+        card.rotation.x = targetX;
+      }
       card.updateMatrixWorld(true);
       renderer.render(scene, camera);
 
@@ -625,6 +670,7 @@ export function CardViewer({
             w: Math.max(0, maxX - minX),
             h: Math.max(0, maxY - minY),
           };
+          const cachedSizes = calloutSizesRef.current;
           const anchorItems: MarkAnchorSet[] = marks.map((mark, idx) => {
             const [bx1, by1, bx2, by2] = mark.box;
             const lx1 = 2 * (texFrame.x + bx1 * texFrame.w) - 1;
@@ -633,10 +679,10 @@ export function CardViewer({
             const ly2 = 1 - 2 * (texFrame.y + by2 * texFrame.h);
             const lcx = (lx1 + lx2) / 2;
             const lcy = (ly1 + ly2) / 2;
-            const btn = calloutRefs.current[idx];
+            const sz = cachedSizes[idx];
             return {
-              w: btn?.offsetWidth || 160,
-              h: btn?.offsetHeight || 42,
+              w: sz?.w || 160,
+              h: sz?.h || 42,
               center: projectLocal(lcx, lcy, CARD_HALF_THICKNESS, vw, vh),
               anchors: {
                 top: projectLocal(lcx, ly1, CARD_HALF_THICKNESS, vw, vh),
@@ -651,10 +697,14 @@ export function CardViewer({
       } else {
         applyExternalLayout([], false);
       }
-      frame = requestAnimationFrame(render);
+      if (p.auto || !settled) {
+        schedule();
+      }
     }
-    frame = requestAnimationFrame(render);
+    schedule();
     return () => {
+      disposed = true;
+      scheduleRenderRef.current = () => undefined;
       cancelAnimationFrame(frame);
       resize.disconnect();
       el.removeEventListener("wheel", wheel);
@@ -704,8 +754,14 @@ export function CardViewer({
         if (img) {
           const coords = originalSizes?.[i ? "back" : "front"] || img;
           const canvas = document.createElement("canvas");
-          canvas.width = Math.min(3072, Math.round(3072 * ratio));
-          canvas.height = Math.round(canvas.width / ratio);
+          const maxDim = Math.min(2048, Math.max(1024, img.width, img.height));
+          if (ratio >= 1) {
+            canvas.width = maxDim;
+            canvas.height = Math.round(maxDim / ratio);
+          } else {
+            canvas.height = maxDim;
+            canvas.width = Math.round(maxDim * ratio);
+          }
           const ctx = canvas.getContext("2d")!;
           ctx.fillStyle = "#c6d3d8";
           ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -754,6 +810,7 @@ export function CardViewer({
         }
         surface.needsUpdate = true;
       });
+      scheduleRenderRef.current();
     }
     paint().catch(() => {
       if (!stale) setDecodeFailed([true, true]);
@@ -899,6 +956,7 @@ export function CardViewer({
           if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
             animate(false);
             pose.current.y += e.key === "ArrowRight" ? 0.18 : -0.18;
+            scheduleRenderRef.current();
             release(-1);
           }
         }}
@@ -935,6 +993,7 @@ export function CardViewer({
               -1.1,
               1.1,
             );
+            scheduleRenderRef.current();
           }
         }}
       >

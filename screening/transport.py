@@ -10,7 +10,8 @@ import signal
 import subprocess
 import tempfile
 import time
-from threading import BoundedSemaphore
+import atexit
+from threading import BoundedSemaphore, Lock
 
 from starlette.responses import JSONResponse
 from starlette.formparsers import MultiPartParser
@@ -132,7 +133,243 @@ def _encode_chunks(chunks: list[bytes]) -> bytes:
     return bytes(out)
 
 
-def run_worker(
+def _worker_env(folder: str) -> dict[str, str]:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("SCREENING_", "FORGECATCH_"))
+    }
+    env.update(
+        TMPDIR=folder,
+        TEMP=folder,
+        TMP=folder,
+        OMP_NUM_THREADS="1",
+        MKL_NUM_THREADS="1",
+        OPENBLAS_NUM_THREADS="1",
+        OPENCV_IO_MAX_IMAGE_PIXELS="20000000",
+        OCR_ALLOW_MODEL_DOWNLOAD="0",
+        LOCAL_REFERENCE_TEXT="0" if os.getenv("SCREENING_REFERENCE_MODE", "on").lower() == "off" else "1",
+        DISABLE_MODEL_SOURCE_CHECK="True",
+        HF_HUB_OFFLINE="1",
+    )
+    return env
+
+
+def _kill_proc(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            capture_output=True,
+        )
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _read_exact_pipe(stream, size: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = stream.read(size - len(buf))
+        if not chunk:
+            raise EOFError("Warm OCR worker closed pipe.")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _exchange_framed(proc: subprocess.Popen, data: bytes) -> dict:
+    assert proc.stdin is not None and proc.stdout is not None
+    proc.stdin.write(data)
+    proc.stdin.flush()
+    length_raw = _read_exact_pipe(proc.stdout, 4)
+    length = int.from_bytes(length_raw, "big")
+    if length <= 0 or length > 64 * 1024 * 1024:
+        raise RuntimeError("Invalid worker response length.")
+    body = _read_exact_pipe(proc.stdout, length)
+    return json.loads(body.decode("utf-8"))
+
+
+_MAX_WORKER_REQUESTS = 100
+_MAX_RESPONSE_RETRIES = 1
+
+
+class _WarmWorker:
+    def __init__(self, python: Path) -> None:
+        self.python = python
+        self._lock = Lock()
+        self._proc: subprocess.Popen | None = None
+        self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
+        self._requests = 0
+
+    def _spawn_locked(self) -> tuple[subprocess.Popen, str]:
+        self._stop_locked()
+        tmpdir = tempfile.TemporaryDirectory(prefix="forgecatch-warm-")
+        proc = subprocess.Popen(
+            [str(self.python), "-m", "ocr_module.bridge", "--server"],
+            cwd=ROOT,
+            env=_worker_env(tmpdir.name),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=os.name != "nt",
+        )
+        self._tmpdir = tmpdir
+        self._proc = proc
+        self._requests = 0
+        return proc, tmpdir.name
+
+    def _stop_locked(self, *, force: bool = False) -> None:
+        proc, tmpdir = self._proc, self._tmpdir
+        self._proc = None
+        self._tmpdir = None
+        self._requests = 0
+        if proc is not None:
+            if proc.poll() is None:
+                if force:
+                    _kill_proc(proc)
+                else:
+                    try:
+                        if proc.stdin is not None:
+                            meta = json.dumps({"op": "shutdown"}).encode("utf-8")
+                            proc.stdin.write(_encode_chunks([meta]))
+                            proc.stdin.flush()
+                            proc.stdin.close()
+                    except OSError:
+                        pass
+                    try:
+                        proc.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        _kill_proc(proc)
+            else:
+                try:
+                    proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    pass
+        if tmpdir is not None:
+            tmpdir.cleanup()
+
+    def close(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+    def call(
+        self,
+        chunks: list[bytes],
+        *,
+        timeout_s: float,
+        checkpoint=lambda: None,
+        progress=None,
+    ) -> tuple[int, dict]:
+        payload = _encode_chunks(chunks)
+        with self._lock:
+            for attempt in range(_MAX_RESPONSE_RETRIES + 1):
+                if (
+                    self._proc is None
+                    or self._proc.poll() is not None
+                    or self._tmpdir is None
+                    or self._requests >= _MAX_WORKER_REQUESTS
+                ):
+                    proc, folder = self._spawn_locked()
+                else:
+                    proc, folder = self._proc, self._tmpdir.name
+
+                stage_path = Path(folder) / "stage"
+                try:
+                    stage_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+                deadline = time.monotonic() + timeout_s
+                last = 0
+                should_retry = False
+                with ThreadPoolExecutor(max_workers=1) as io:
+                    future = io.submit(_exchange_framed, proc, payload)
+                    try:
+                        while True:
+                            checkpoint()
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise TimeoutError("OCR timed out.")
+                            if wait([future], timeout=min(remaining, 0.1)).done:
+                                try:
+                                    response = future.result()
+                                except (EOFError, BrokenPipeError, OSError):
+                                    self._stop_locked(force=True)
+                                    if attempt < _MAX_RESPONSE_RETRIES:
+                                        should_retry = True
+                                        break
+                                    raise RuntimeError("Local OCR processing failed.") from None
+                                self._requests += 1
+                                code = int(response.get("code", 1))
+                                result = response.get("payload")
+                                if not isinstance(result, dict):
+                                    raise RuntimeError("Invalid worker response.")
+                                return code, result
+                            if progress is not None:
+                                try:
+                                    stage = int(stage_path.read_text())
+                                    if stage != last and 3 <= stage <= 11:
+                                        last = stage
+                                        progress(stage)
+                                except (OSError, ValueError):
+                                    pass
+                    except BaseException:
+                        if not future.done():
+                            self._stop_locked(force=True)
+                        raise
+                if not should_retry:
+                    break
+        raise RuntimeError("Local OCR processing failed.")
+
+
+_POOL_LOCK = Lock()
+_WORKERS: dict[Path, _WarmWorker] = {}
+
+
+def _get_worker(python: Path) -> _WarmWorker:
+    key = python.resolve()
+    with _POOL_LOCK:
+        worker = _WORKERS.get(key)
+        if worker is None:
+            worker = _WarmWorker(python)
+            _WORKERS[key] = worker
+        return worker
+
+
+def prewarm_worker(python: Path = PYTHON) -> bool:
+    """Spawn and load models inside the persistent worker in the background."""
+    if os.getenv("SCREENING_SINGLE_USE_WORKER") == "1" or not python.is_file():
+        return False
+    try:
+        meta = json.dumps({"op": "warmup"}).encode("utf-8")
+        code, _ = _get_worker(python).call([meta], timeout_s=90.0)
+        return code == 0
+    except Exception:
+        return False
+
+
+def shutdown_workers() -> None:
+    with _POOL_LOCK:
+        workers = list(_WORKERS.values())
+        _WORKERS.clear()
+    for worker in workers:
+        try:
+            worker.close()
+        except Exception:
+            pass
+
+
+atexit.register(shutdown_workers)
+
+
+def _run_worker_single_use(
     python,
     front,
     back,
@@ -144,27 +381,8 @@ def run_worker(
     ref_back: bytes | None = None,
     ref_flags: dict | None = None,
 ):
-    if not python.is_file():
-        raise RuntimeError("Local OCR environment unavailable.")
     with tempfile.TemporaryDirectory(prefix="forgecatch-") as folder:
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if not k.startswith(("SCREENING_", "FORGECATCH_"))
-        }
-        env.update(
-            TMPDIR=folder,
-            TEMP=folder,
-            TMP=folder,
-            OMP_NUM_THREADS="2",
-            MKL_NUM_THREADS="2",
-            OPENBLAS_NUM_THREADS="2",
-            OPENCV_IO_MAX_IMAGE_PIXELS="20000000",
-            OCR_ALLOW_MODEL_DOWNLOAD="0",
-            LOCAL_REFERENCE_TEXT="0" if os.getenv("SCREENING_REFERENCE_MODE","on").lower()=="off" else "1",
-            DISABLE_MODEL_SOURCE_CHECK="True",
-            HF_HUB_OFFLINE="1",
-        )
+        env = _worker_env(folder)
         with_refs = bool(ref_front or ref_back or ref_flags)
         cmd = [str(python), "-m", "ocr_module.bridge", "--pipe", "--doc-type", kind]
         if with_refs:
@@ -202,7 +420,7 @@ def run_worker(
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError("OCR timed out.")
-                    if wait([output], timeout=min(remaining, 0.25)).done:
+                    if wait([output], timeout=min(remaining, 0.1)).done:
                         out, _ = output.result()
                         break
                     try:
@@ -214,16 +432,7 @@ def run_worker(
                         pass
             finally:
                 if not output.done():
-                    if os.name == "nt":
-                        subprocess.run(
-                            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                            capture_output=True,
-                        )
-                    else:
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
+                    _kill_proc(proc)
         if proc.returncode == 2:
             raise ValueError("Document type or sides could not be confirmed.")
         if proc.returncode or not out:
@@ -232,6 +441,59 @@ def run_worker(
             return json.loads(out.splitlines()[-1])
         except (ValueError, IndexError):
             raise RuntimeError("Invalid worker response.") from None
+
+
+def run_worker(
+    python,
+    front,
+    back,
+    kind,
+    checkpoint=lambda: None,
+    progress=lambda stage: None,
+    *,
+    ref_front: bytes | None = None,
+    ref_back: bytes | None = None,
+    ref_flags: dict | None = None,
+):
+    if not python.is_file():
+        raise RuntimeError("Local OCR environment unavailable.")
+    if os.getenv("SCREENING_SINGLE_USE_WORKER") == "1":
+        return _run_worker_single_use(
+            python,
+            front,
+            back,
+            kind,
+            checkpoint=checkpoint,
+            progress=progress,
+            ref_front=ref_front,
+            ref_back=ref_back,
+            ref_flags=ref_flags,
+        )
+    local_ref_text = os.getenv("SCREENING_REFERENCE_MODE", "on").lower() != "off"
+    meta = json.dumps(
+        {
+            "op": "verify",
+            "doc_type": kind,
+            "local_ref_text": local_ref_text,
+        }
+    ).encode("utf-8")
+    chunks = [meta, front, back or b""]
+    if ref_front or ref_back or ref_flags:
+        chunks.extend(
+            [
+                ref_front or b"",
+                ref_back or b"",
+                json.dumps(ref_flags or {}).encode("utf-8"),
+            ]
+        )
+    code, payload = _get_worker(Path(python)).call(
+        chunks, timeout_s=120.0, checkpoint=checkpoint, progress=progress
+    )
+    if code == 2:
+        raise ValueError("Document type or sides could not be confirmed.")
+    if code != 0:
+        raise RuntimeError("Local OCR processing failed.")
+    return payload
 
 
 def run_reference_text_worker(
@@ -244,73 +506,59 @@ def run_reference_text_worker(
     """Extract allowlisted original text fields from matched reference sides."""
     if not python.is_file() or (not ref_front and not ref_back):
         return {}
-    with tempfile.TemporaryDirectory(prefix="forgecatch-ref-") as folder:
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if not k.startswith(("SCREENING_", "FORGECATCH_"))
-        }
-        env.update(
-            TMPDIR=folder,
-            TEMP=folder,
-            TMP=folder,
-            OMP_NUM_THREADS="2",
-            MKL_NUM_THREADS="2",
-            OPENBLAS_NUM_THREADS="2",
-            OPENCV_IO_MAX_IMAGE_PIXELS="20000000",
-            OCR_ALLOW_MODEL_DOWNLOAD="0",
-            DISABLE_MODEL_SOURCE_CHECK="True",
-            HF_HUB_OFFLINE="1",
-        )
-        cmd = [
-            str(python),
-            "-m",
-            "ocr_module.bridge",
-            "--pipe",
-            "--ref-text-only",
-            "--doc-type",
-            kind,
-        ]
-        proc = subprocess.Popen(
-            cmd,
-            cwd=ROOT,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            start_new_session=os.name != "nt",
-        )
-        deadline = time.monotonic() + 60
-        data = _encode_chunks([ref_front or b"", ref_back or b""])
-        with ThreadPoolExecutor(max_workers=1) as io:
-            output = io.submit(proc.communicate, data)
+    if os.getenv("SCREENING_SINGLE_USE_WORKER") == "1":
+        with tempfile.TemporaryDirectory(prefix="forgecatch-ref-") as folder:
+            cmd = [
+                str(python),
+                "-m",
+                "ocr_module.bridge",
+                "--pipe",
+                "--ref-text-only",
+                "--doc-type",
+                kind,
+            ]
+            proc = subprocess.Popen(
+                cmd,
+                cwd=ROOT,
+                env=_worker_env(folder),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                start_new_session=os.name != "nt",
+            )
+            deadline = time.monotonic() + 60
+            data = _encode_chunks([ref_front or b"", ref_back or b""])
+            with ThreadPoolExecutor(max_workers=1) as io:
+                output = io.submit(proc.communicate, data)
+                try:
+                    while True:
+                        checkpoint()
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError("Reference OCR timed out.")
+                        if wait([output], timeout=min(remaining, 0.1)).done:
+                            out, _ = output.result()
+                            break
+                finally:
+                    if not output.done():
+                        _kill_proc(proc)
+            if proc.returncode or not out:
+                return {}
             try:
-                while True:
-                    checkpoint()
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError("Reference OCR timed out.")
-                    if wait([output], timeout=min(remaining, 0.25)).done:
-                        out, _ = output.result()
-                        break
-            finally:
-                if not output.done():
-                    if os.name == "nt":
-                        subprocess.run(
-                            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                            capture_output=True,
-                        )
-                    else:
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-        if proc.returncode or not out:
-            return {}
-        try:
-            payload = json.loads(out.splitlines()[-1])
-        except (ValueError, IndexError):
-            return {}
-        values = payload.get("reference_values")
-        return values if isinstance(values, dict) else {}
+                payload = json.loads(out.splitlines()[-1])
+            except (ValueError, IndexError):
+                return {}
+            values = payload.get("reference_values")
+            return values if isinstance(values, dict) else {}
+
+    meta = json.dumps({"op": "ref_text", "doc_type": kind}).encode("utf-8")
+    code, payload = _get_worker(Path(python)).call(
+        [meta, ref_front or b"", ref_back or b""],
+        timeout_s=60.0,
+        checkpoint=checkpoint,
+    )
+    if code != 0:
+        return {}
+    values = payload.get("reference_values")
+    return values if isinstance(values, dict) else {}
 
